@@ -120,6 +120,14 @@ class StorageConfig:
         return self.data_dir / "tmp"
 
     @property
+    def bin_dir(self) -> Path:
+        return self.data_dir / "bin"
+
+    @property
+    def llama_cpp_dir(self) -> Path:
+        return self.bin_dir / "llama.cpp"
+
+    @property
     def registry_path(self) -> Path:
         return self.data_dir / "registry.json"
 
@@ -136,6 +144,7 @@ class StorageConfig:
             self.torch_home,
             self.pip_cache_dir,
             self.tmp_dir,
+            self.bin_dir,
         )
 
     def ensure_directories(self) -> None:

@@ -137,6 +137,35 @@ def test_models_files_cli_and_allow_patterns(
     assert captured_allow == [["*Q8_0*", "*.json"]]
 
 
+def test_runtime_status_and_gguf_model_info_cli(
+    isolated_cli: StorageConfig,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cli, "find_llama_cpp_binary", lambda cfg: None)
+    res_rt = runner.invoke(cli.app, ["runtime", "status"])
+    assert res_rt.exit_code == 0
+    assert "install-llama-cpp" in res_rt.stdout
+
+    registry = Registry(isolated_cli.registry_path)
+    gguf_dir = isolated_cli.model_path("demo-gguf")
+    gguf_dir.mkdir(parents=True, exist_ok=True)
+    (gguf_dir / "demo-Q4_K_M.gguf").write_bytes(b"gguf" * 100)
+    registry.upsert_model(
+        ModelRecord(
+            id="demo-gguf",
+            repo_id="demo/gguf",
+            task="text-generation",
+            local_path=str(gguf_dir),
+            size_bytes=400,
+        )
+    )
+
+    res_info = runner.invoke(cli.app, ["models", "info", "demo-gguf"])
+    assert res_info.exit_code == 0
+    assert "llama.cpp (GGUF)" in res_info.stdout
+    assert "demo-Q4_K_M.gguf" in res_info.stdout
+
+
 def test_knowledge_ingest_search_read_and_remove(
     isolated_cli: StorageConfig,
     tmp_path: Path,

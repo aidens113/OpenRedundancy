@@ -358,7 +358,9 @@ def _is_nli_config(cfg: dict[str, Any]) -> bool:
 
 
 def detect_task_from_config(model_dir: Path) -> tuple[str, list[str]]:
-    """Inspect `<model_dir>/config.json` to infer a transformers task and architecture list."""
+    """Inspect `<model_dir>/config.json` (and GGUF presence) to infer task and architectures."""
+    from openredundancy.gguf import is_gguf_model_dir
+
     config_path = Path(model_dir) / "config.json"
     if not config_path.is_file():
         return ("text-generation", [])
@@ -375,6 +377,8 @@ def detect_task_from_config(model_dir: Path) -> tuple[str, list[str]]:
     architectures = (
         [str(a) for a in raw_archs if isinstance(a, str)] if isinstance(raw_archs, list) else []
     )
+    if is_gguf_model_dir(Path(model_dir)):
+        return ("text-generation", architectures)
     model_type = str(raw.get("model_type", "")).strip().lower()
     task_params = raw.get("task_specific_params")
     task_param_keys = (
@@ -414,6 +418,10 @@ def detect_task_from_config(model_dir: Path) -> tuple[str, list[str]]:
         or "VLForConditionalGeneration" in arch_joined
     ):
         return ("image-text-to-text", architectures)
+
+    # 2a. Modern decoder/MoE LLMs that use *ForConditionalGeneration (e.g. Qwen4Moe)
+    if "MoeForConditionalGeneration" in arch_joined or model_type.startswith("qwen4"):
+        return ("text-generation", architectures)
 
     # 2b. Classic image-to-text / vision captioning
     vision_model_types = {"blip", "blip-2", "vision-encoder-decoder", "git", "pix2struct"}
@@ -700,8 +708,11 @@ def run_model_offline(
     temperature: float = 0.2,
     device: str = "auto",
     task_override: str | None = None,
+    gguf_file: str | None = None,
+    gpu_layers: str = "auto",
+    ctx_size: int = 4096,
 ) -> dict[str, Any]:
-    """Run a locally installed Hugging Face model strictly offline from F:."""
+    """Run a locally installed Hugging Face (transformers) or GGUF (llama.cpp) model offline."""
     # Lock offline env vars BEFORE importing transformers or torch.
     apply_environment(config, offline=True)
 
@@ -717,6 +728,24 @@ def run_model_offline(
     if not model_dir.is_dir():
         raise ModelOfflineError(
             f"Local model directory for {record.id!r} does not exist: {model_dir}"
+        )
+
+    from openredundancy.gguf import is_gguf_model_dir, run_gguf_offline
+
+    if gguf_file is not None or is_gguf_model_dir(model_dir):
+        effective_ngl = "0" if device.strip().lower() == "cpu" else gpu_layers
+        return run_gguf_offline(
+            config,
+            record,
+            prompt,
+            gguf_file=gguf_file,
+            context=context,
+            contexts=contexts,
+            image=image,
+            max_new_tokens=max_new_tokens,
+            temperature=temperature,
+            ctx_size=ctx_size,
+            gpu_layers=effective_ngl,
         )
 
     task = task_override or record.task

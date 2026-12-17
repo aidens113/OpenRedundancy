@@ -16,13 +16,11 @@ inference, chat, full-text search, and grounded Q&A **100% offline**.
   immediately with `StorageLocationError`.
 - **Hard offline lock**: All offline inference and search commands lock `HF_HUB_OFFLINE=1`,
   `TRANSFORMERS_OFFLINE=1`, `HF_DATASETS_OFFLINE=1`, and pass `local_files_only=True`.
-- **Multi-type Hugging Face models**: Supports **any** Hugging Face repository (`org/model`,
-  full `huggingface.co` URL, or catalog short key) across causal LLMs (`text-generation`),
-  vision-language models (`image-text-to-text`, `image-to-text`), seq2seq
-  (`text2text-generation`, `summarization`, `translation`), extractive QA
-  (`question-answering`), embeddings (`feature-extraction`), speech-to-text
-  (`automatic-speech-recognition`), and classification (`text-classification`,
-  `zero-shot-classification`).
+- **Multi-type Hugging Face & GGUF models**: Supports **any** Hugging Face repository (`org/model`,
+  full `huggingface.co` URL, or catalog short key) across both Hugging Face `transformers`
+  (`safetensors`: causal LLMs, vision-language `image-text-to-text`, seq2seq, summarization,
+  translation, QA, embeddings, Whisper ASR, classification) **and** `.gguf` quantized models
+  (including multi-quant repos and split shards) via `llama.cpp` on `F:`.
 - **Offline knowledge & RAG**: Streams MediaWiki `.xml` / `.xml.bz2` Wikipedia dumps, local
   Markdown/TXT/HTML/JSONL/CSV libraries, downloaded archives, or HF datasets into portable
   SQLite FTS5 full-text indexes that can be searched standalone or fed into local models via
@@ -86,11 +84,16 @@ openredundancy knowledge list
 openredundancy knowledge search "water purification boiling"
 openredundancy knowledge read simplewiki "Water purification"
 
-# Run any local Hugging Face model strictly offline (text, vision, audio, embeddings, etc.)
+# Install prebuilt llama.cpp binaries onto F: for offline GGUF inference (cuda, vulkan, or cpu)
+openredundancy runtime install-llama-cpp --backend cuda
+openredundancy runtime status
+
+# Run any local Hugging Face or GGUF model strictly offline
 openredundancy models run qwen--qwen3-4b --prompt "How do I purify water without power?"
+openredundancy models run miaomiao1233--qwen4-35b-a3b-uncensored-q8-gguf --gguf UD-Q4_K_XL --prompt "Explain water boiling"
 openredundancy models run qwen--qwen3-vl-4b-instruct --image F:\diagram.png --prompt "Explain this circuit"
 
-# Grounded offline Q&A (searches local knowledge bases -> passes context to local model)
+# Grounded offline Q&A (works identically for both transformers and GGUF models)
 openredundancy ask qwen--qwen3-4b "How do I purify water without power?" --kb wikipedia-simple
 
 # Interactive offline chat (with optional live local knowledge retrieval)
