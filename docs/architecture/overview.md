@@ -67,12 +67,13 @@ cli.py
   `doctor` environment diagnostics.
 - **`registry.py`**: Atomic JSON persistence (`registry.json`) via same-directory temp file +
   `os.replace`, tracking `ModelRecord` and `KnowledgeRecord`.
-- **`models.py`**: Multi-task Hugging Face support (`text-generation`, `text2text-generation`,
-  `summarization`, `translation`, `question-answering`, `feature-extraction`,
-  `automatic-speech-recognition`, `text-classification`, `zero-shot-classification`,
-  `image-to-text`, `auto`), snapshot download onto `F:`, task auto-detection from
-  `config.json`, offline inference & chat, RAG prompt augmentation from local knowledge hits,
-  and a curated catalog of recommended open-source models.
+- **`models.py`**: Multi-task Hugging Face support (`text-generation`, `image-text-to-text`,
+  `image-to-text`, `text2text-generation`, `summarization`, `translation`, `question-answering`,
+  `feature-extraction`, `automatic-speech-recognition`, `text-classification`,
+  `zero-shot-classification`, `auto`), live Hugging Face Hub search (`search_hub_models`),
+  repo/URL/catalog-key resolution (`resolve_model_repo_id`), snapshot download onto `F:`, task
+  auto-detection from `config.json`, offline inference & chat, RAG prompt augmentation from
+  local knowledge hits, and a curated catalog of modern open-source models.
 - **`knowledge.py`**: Curated offline knowledge catalog (Simple/Full English Wikipedia XML
   dumps, Kiwix ZIM pointers), streaming MediaWiki XML / `.xml.bz2` parser with wikitext
   cleanup, resumable streaming HTTP downloader with SHA-256 verification, recursive local file

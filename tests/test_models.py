@@ -24,7 +24,9 @@ from openredundancy.models import (
     get_catalog_entry,
     list_catalog,
     remove_model,
+    resolve_model_repo_id,
     run_model_offline,
+    search_hub_models,
 )
 from openredundancy.registry import ModelRecord, Registry
 
@@ -42,11 +44,13 @@ def test_supported_tasks_and_catalog_coverage() -> None:
         "text-classification",
         "zero-shot-classification",
         "image-to-text",
+        "image-text-to-text",
     }
     assert required_tasks.issubset(set(SUPPORTED_TASKS))
 
     catalog_tasks = {entry.task for entry in MODEL_CATALOG}
     assert "text-generation" in catalog_tasks
+    assert "image-text-to-text" in catalog_tasks
     assert "question-answering" in catalog_tasks
     assert "feature-extraction" in catalog_tasks
     assert "automatic-speech-recognition" in catalog_tasks
@@ -57,8 +61,9 @@ def test_supported_tasks_and_catalog_coverage() -> None:
     assert "rtx-3060-12gb" in vram_tiers
 
     assert len(list_catalog("translation")) >= 1
-    assert get_catalog_entry("qwen2.5-3b") is not None
-    assert get_catalog_entry("Qwen/Qwen2.5-3B-Instruct") is not None
+    assert len(list_catalog(vram_tier="rtx-3060-12gb")) >= 1
+    assert get_catalog_entry("qwen3-4b") is not None
+    assert get_catalog_entry("Qwen/Qwen3-4B") is not None
     assert get_catalog_entry("nonexistent-model") is None
 
 
@@ -93,6 +98,25 @@ def test_supported_tasks_and_catalog_coverage() -> None:
             {"architectures": ["RobertaForQuestionAnswering"], "model_type": "roberta"},
             "question-answering",
             ["RobertaForQuestionAnswering"],
+        ),
+        (
+            {"architectures": ["Qwen3VLForConditionalGeneration"], "model_type": "qwen3_vl"},
+            "image-text-to-text",
+            ["Qwen3VLForConditionalGeneration"],
+        ),
+        (
+            {"architectures": ["Idefics3ForConditionalGeneration"], "model_type": "smolvlm"},
+            "image-text-to-text",
+            ["Idefics3ForConditionalGeneration"],
+        ),
+        (
+            {
+                "architectures": ["ModernBertForSequenceClassification"],
+                "model_type": "modernbert",
+                "id2label": {"0": "entailment", "1": "not_entailment"},
+            },
+            "zero-shot-classification",
+            ["ModernBertForSequenceClassification"],
         ),
         (
             {"architectures": ["BertModel"], "model_type": "bert"},
@@ -650,4 +674,116 @@ def test_run_model_offline_seq2seq_classification_and_chat_prompt(
     assert "User: Hi" in chat_prompt
     assert "Assistant: Hello" in chat_prompt
     assert "User: How do I treat hypothermia?" in chat_prompt
+
+
+def test_resolve_model_repo_id_supports_keys_urls_and_raw_ids() -> None:
+    assert resolve_model_repo_id("qwen3-4b") == ("Qwen/Qwen3-4B", "text-generation")
+    assert resolve_model_repo_id("https://huggingface.co/Qwen/Qwen3-4B") == (
+        "Qwen/Qwen3-4B",
+        None,
+    )
+    whisper_url = "https://huggingface.co/openai/whisper-large-v3-turbo/tree/main"
+    assert resolve_model_repo_id(whisper_url) == (
+        "openai/whisper-large-v3-turbo",
+        None,
+    )
+    assert resolve_model_repo_id("any-org/any-custom-model") == ("any-org/any-custom-model", None)
+
+    with pytest.raises(ValueError, match="empty"):
+        resolve_model_repo_id("   ")
+
+
+def test_search_hub_models_queries_hf_api(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = StorageConfig(data_dir=tmp_path / "data", allow_non_f_drive=True)
+    captured: dict[str, Any] = {}
+
+    class _FakeModelInfo:
+        def __init__(self, repo_id: str, tag: str, downloads: int, likes: int, gated: bool) -> None:
+            self.id = repo_id
+            self.pipeline_tag = tag
+            self.downloads = downloads
+            self.likes = likes
+            self.gated = gated
+
+    class _FakeHfApi:
+        def __init__(self, token: str | None = None) -> None:
+            captured["token"] = token
+
+        def list_models(self, **kwargs: Any) -> list[_FakeModelInfo]:
+            captured["kwargs"] = kwargs
+            return [
+                _FakeModelInfo("Qwen/Qwen3-4B", "text-generation", 123456, 789, False),
+                _FakeModelInfo("google/gemma-3-4b-it", "image-text-to-text", 99999, 500, True),
+            ]
+
+    fake_hub = types.ModuleType("huggingface_hub")
+    fake_hub.HfApi = _FakeHfApi  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "huggingface_hub", fake_hub)
+
+    hits = search_hub_models(cfg, "qwen3", task="text-generation", limit=5)
+    assert len(hits) == 2
+    assert hits[0]["repo_id"] == "Qwen/Qwen3-4B"
+    assert hits[0]["gated"] is False
+    assert hits[1]["gated"] is True
+    assert captured["kwargs"]["search"] == "qwen3"
+    assert captured["kwargs"]["filter"] == ["transformers", "text-generation"]
+    assert captured["kwargs"]["limit"] == 5
+
+
+def test_run_model_offline_image_text_to_text_vlm(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = StorageConfig(data_dir=tmp_path / "data", allow_non_f_drive=True)
+    cfg.ensure_directories()
+    reg = Registry(cfg.registry_path)
+
+    model_dir = cfg.model_path("qwen--qwen3-vl-4b")
+    model_dir.mkdir(parents=True, exist_ok=True)
+    reg.upsert_model(
+        ModelRecord(
+            id="qwen--qwen3-vl-4b",
+            repo_id="Qwen/Qwen3-VL-4B-Instruct",
+            task="image-text-to-text",
+            local_path=str(model_dir),
+        )
+    )
+
+    local_img = tmp_path / "diagram.png"
+    local_img.write_bytes(b"\x89PNG\r\n\x1a\n")
+
+    captured: dict[str, Any] = {}
+
+    def _fake_vlm_pipe(**kwargs: Any) -> list[dict[str, Any]]:
+        captured["kwargs"] = kwargs
+        return [{"generated_text": [{"role": "assistant", "content": "A solar circuit diagram."}]}]
+
+    _make_fake_transformers(monkeypatch, _fake_vlm_pipe)
+
+    res = run_model_offline(
+        cfg,
+        reg,
+        "qwen--qwen3-vl-4b",
+        "Describe this diagram",
+        image=local_img,
+        device="cpu",
+    )
+    assert res["offline"] is True
+    assert res["task"] == "image-text-to-text"
+    assert res["output"] == "A solar circuit diagram."
+    assert captured["kwargs"]["text"][0]["content"][0]["path"] == str(local_img)
+
+    with pytest.raises(ModelOfflineError, match="Remote URLs"):
+        run_model_offline(
+            cfg,
+            reg,
+            "qwen--qwen3-vl-4b",
+            "Describe this",
+            image="https://example.com/pic.png",
+            device="cpu",
+        )
+
 
