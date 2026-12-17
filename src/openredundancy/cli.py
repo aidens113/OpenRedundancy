@@ -1,0 +1,803 @@
+"""Typer + Rich CLI for OpenRedundancy (`openredundancy` / `ored`)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import typer
+from rich.console import Console
+from rich.panel import Panel
+from rich.progress import BarColumn, DownloadColumn, Progress, TextColumn, TransferSpeedColumn
+from rich.table import Table
+
+from openredundancy import __version__
+from openredundancy.config import (
+    StorageConfig,
+    StorageLocationError,
+    load_storage_config,
+    run_doctor,
+)
+from openredundancy.knowledge import (
+    KNOWLEDGE_CATALOG,
+    KnowledgeError,
+    KnowledgeNotFoundError,
+    download_url_source,
+    download_wikipedia,
+    get_document,
+    ingest_local_path,
+    remove_knowledge,
+    search_knowledge,
+)
+from openredundancy.models import (
+    ModelNotFoundError,
+    ModelOfflineError,
+    download_model,
+    format_chat_prompt,
+    list_catalog,
+    remove_model,
+    run_model_offline,
+)
+from openredundancy.registry import Registry
+
+console = Console()
+err_console = Console(stderr=True)
+
+app = typer.Typer(
+    name="openredundancy",
+    help=(
+        "Offline emergency-preparedness AI models (Hugging Face transformers) "
+        "and local knowledge (Wikipedia/FTS5) CLI strictly stored on F:."
+    ),
+    no_args_is_help=True,
+)
+models_app = typer.Typer(
+    help="Download Hugging Face models onto F: and run them strictly offline.",
+    no_args_is_help=True,
+)
+knowledge_app = typer.Typer(
+    help="Download, ingest, index, and search offline Wikipedia and local knowledge on F:.",
+    no_args_is_help=True,
+)
+app.add_typer(models_app, name="models")
+app.add_typer(knowledge_app, name="knowledge")
+
+
+def _format_bytes(size_bytes: int) -> str:
+    value = float(max(0, size_bytes))
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if value < 1024.0 or unit == "TB":
+            return f"{value:.1f} {unit}" if unit != "B" else f"{int(value)} B"
+        value /= 1024.0
+    return f"{size_bytes} B"
+
+
+def _resolve_context(ctx: typer.Context) -> tuple[StorageConfig, Registry]:
+    data_dir: Path | None = None
+    if isinstance(ctx.obj, dict):
+        data_dir = ctx.obj.get("data_dir")
+    try:
+        config = load_storage_config(data_dir)
+    except StorageLocationError as exc:
+        err_console.print(f"[bold red]Storage error:[/bold red] {exc}")
+        raise typer.Exit(code=1) from exc
+    return config, Registry(config.registry_path)
+
+
+def _fail(message: str, code: int = 1) -> None:
+    err_console.print(f"[bold red]Error:[/bold red] {message}")
+    raise typer.Exit(code=code)
+
+
+def _version_callback(value: bool) -> None:
+    if value:
+        console.print(f"openredundancy {__version__}")
+        raise typer.Exit(code=0)
+
+
+@app.callback()
+def _root_callback(
+    ctx: typer.Context,
+    data_dir: Path | None = typer.Option(
+        None,
+        "--data-dir",
+        help="Override storage root (must reside on the F: drive).",
+    ),
+    version: bool = typer.Option(
+        False,
+        "--version",
+        callback=_version_callback,
+        help="Show OpenRedundancy version and exit.",
+        is_eager=True,
+    ),
+) -> None:
+    del version
+    ctx.obj = {"data_dir": data_dir}
+
+
+# --- Top-level Commands -------------------------------------------------------
+
+
+@app.command("status")
+def status_cmd(ctx: typer.Context) -> None:
+    """Show F:-drive storage location, free space, and installed offline inventory."""
+    config, registry = _resolve_context(ctx)
+    doctor_info = run_doctor(config)
+    models = registry.list_models()
+    knowledge_sources = registry.list_knowledge()
+
+    model_bytes = sum(m.size_bytes for m in models)
+    knowledge_bytes = sum(k.size_bytes for k in knowledge_sources)
+    total_docs = sum(k.document_count for k in knowledge_sources)
+
+    table = Table(title="OpenRedundancy Status", show_header=False)
+    table.add_column("Field", style="bold cyan")
+    table.add_column("Value")
+    table.add_row("Data root", str(config.data_dir))
+    table.add_row("F: drive valid", "yes" if doctor_info["drive_ok"] else "NO")
+    free_gb = doctor_info["disk"].get("free_gb")
+    total_gb = doctor_info["disk"].get("total_gb")
+    if free_gb is not None and total_gb is not None:
+        table.add_row("Disk free", f"{free_gb:.2f} GiB / {total_gb:.2f} GiB")
+    gpu = doctor_info["gpu"]
+    gpu_text = (
+        f"{gpu['device_name']} ({gpu['vram_gb']:.1f} GiB VRAM)"
+        if gpu.get("cuda_available")
+        else "CPU only (CUDA unavailable)"
+    )
+    table.add_row("Compute", gpu_text)
+    table.add_row("Installed models", f"{len(models)} ({_format_bytes(model_bytes)})")
+    table.add_row(
+        "Knowledge bases",
+        f"{len(knowledge_sources)} ({total_docs:,} docs, {_format_bytes(knowledge_bytes)})",
+    )
+    console.print(table)
+
+
+@app.command("doctor")
+def doctor_cmd(ctx: typer.Context) -> None:
+    """Verify F: drive enforcement, caches, Python packages, and GPU readiness."""
+    config, _ = _resolve_context(ctx)
+    report = run_doctor(config)
+
+    table = Table(title="OpenRedundancy Doctor")
+    table.add_column("Check", style="bold cyan")
+    table.add_column("Status")
+    table.add_column("Details")
+
+    table.add_row("Python", "[green]OK[/green]", f"{report['python']} ({report['executable']})")
+    table.add_row(
+        "F: drive root",
+        "[green]OK[/green]" if report["drive_ok"] else "[red]FAIL[/red]",
+        str(report["data_dir"]),
+    )
+    disk = report["disk"]
+    if disk.get("free_gb") is not None:
+        table.add_row(
+            "Disk space",
+            "[green]OK[/green]",
+            f"{disk['free_gb']:.2f} GiB free of {disk['total_gb']:.2f} GiB",
+        )
+    else:
+        table.add_row("Disk space", "[yellow]WARN[/yellow]", "Unable to query disk usage")
+
+    leaked = report["leaked_env"]
+    if leaked:
+        details = ", ".join(f"{k}={v}" for k, v in leaked.items())
+        table.add_row("Cache env vars", "[red]LEAKED OFF F:[/red]", details)
+    else:
+        table.add_row("Cache env vars", "[green]OK[/green]", "No cache vars pointing off F:")
+
+    for pkg_name, pkg_info in report["packages"].items():
+        if pkg_info["installed"]:
+            table.add_row(f"Package: {pkg_name}", "[green]OK[/green]", str(pkg_info["version"]))
+        else:
+            detail = pkg_info.get("error") or "not installed"
+            table.add_row(f"Package: {pkg_name}", "[red]MISSING[/red]", str(detail))
+
+    gpu = report["gpu"]
+    if gpu.get("cuda_available"):
+        table.add_row(
+            "GPU / CUDA",
+            "[green]OK[/green]",
+            f"{gpu['device_name']} ({gpu['vram_gb']:.1f} GiB VRAM)",
+        )
+    else:
+        table.add_row("GPU / CUDA", "[yellow]CPU[/yellow]", "CUDA not available; CPU mode")
+
+    console.print(table)
+    if not report["ok"]:
+        raise typer.Exit(code=1)
+
+
+@app.command("ask")
+def ask_cmd(
+    ctx: typer.Context,
+    model: str = typer.Argument(..., help="Installed local model slug or repo ID."),
+    question: str = typer.Argument(..., help="Question to answer strictly offline."),
+    kb: str | None = typer.Option(
+        None, "--kb", help="Restrict offline knowledge retrieval to one source ID."
+    ),
+    top_k: int = typer.Option(
+        3, "--top-k", min=0, help="Number of knowledge snippets to retrieve."
+    ),
+    max_new_tokens: int = typer.Option(256, "--max-new-tokens", min=1),
+    temperature: float = typer.Option(0.2, "--temperature", min=0.0),
+    device: str = typer.Option("auto", "--device", help="auto, cuda, or cpu."),
+) -> None:
+    """Search offline knowledge bases on F: and answer using a local Hugging Face model."""
+    config, registry = _resolve_context(ctx)
+    hits: list[dict[str, Any]] = []
+    if top_k > 0:
+        try:
+            hits = search_knowledge(config, registry, question, source_id=kb, limit=top_k)
+        except KnowledgeNotFoundError as exc:
+            _fail(str(exc))
+
+    contexts = [
+        {
+            "title": hit["title"],
+            "source": hit["source_id"],
+            "snippet": hit["snippet"],
+        }
+        for hit in hits
+    ]
+
+    try:
+        result = run_model_offline(
+            config,
+            registry,
+            model,
+            question,
+            contexts=contexts or None,
+            max_new_tokens=max_new_tokens,
+            temperature=temperature,
+            device=device,
+        )
+    except (ModelNotFoundError, ModelOfflineError, StorageLocationError, ValueError) as exc:
+        _fail(str(exc))
+        return
+
+    if hits:
+        sources_table = Table(title="Offline Sources Used")
+        sources_table.add_column("Source", style="cyan")
+        sources_table.add_column("Title", style="bold")
+        sources_table.add_column("Snippet")
+        for hit in hits:
+            sources_table.add_row(hit["source_id"], hit["title"], hit["snippet"])
+        console.print(sources_table)
+
+    console.print(
+        Panel(
+            str(result["output"]),
+            title=f"{result['model_id']} ({result['task']}, offline)",
+            border_style="green",
+        )
+    )
+
+
+# --- Models Subcommands -------------------------------------------------------
+
+
+@models_app.command("catalog")
+def models_catalog_cmd(
+    task: str | None = typer.Option(None, "--task", help="Filter by Hugging Face task."),
+    tier: str | None = typer.Option(None, "--tier", help="Filter by VRAM tier."),
+) -> None:
+    """List curated open-source Hugging Face models recommended for offline use."""
+    entries = list_catalog(task=task, vram_tier=tier)
+    table = Table(title="Curated Open-Source Model Catalog")
+    table.add_column("Key", style="bold cyan", no_wrap=True)
+    table.add_column("Repo ID", style="green", no_wrap=True)
+    table.add_column("Task")
+    table.add_column("Tier")
+    table.add_column("Approx Size")
+    table.add_column("Description")
+    for item in entries:
+        table.add_row(
+            item.key, item.repo_id, item.task, item.vram_tier, item.size_hint, item.description
+        )
+    console.print(table)
+
+
+@models_app.command("download")
+def models_download_cmd(
+    ctx: typer.Context,
+    repo_id: str = typer.Argument(
+        ..., help="Hugging Face repo ID (e.g. Qwen/Qwen2.5-3B-Instruct)."
+    ),
+    task: str = typer.Option("auto", "--task", help="HF task type or 'auto'."),
+    name: str | None = typer.Option(None, "--name", help="Optional local alias/slug."),
+    revision: str = typer.Option("main", "--revision", help="HF git branch, tag, or commit."),
+    token: str | None = typer.Option(None, "--token", envvar="HF_TOKEN", help="Optional HF token."),
+    notes: str = typer.Option("", "--notes", help="Optional notes stored in registry."),
+) -> None:
+    """Download a Hugging Face model snapshot online strictly into F: storage."""
+    config, registry = _resolve_context(ctx)
+    console.print(f"Downloading [bold]{repo_id}[/bold] onto [cyan]{config.models_dir}[/cyan]...")
+    try:
+        record = download_model(
+            config,
+            registry,
+            repo_id,
+            task=task,
+            name=name,
+            revision=revision,
+            token=token,
+            notes=notes,
+        )
+    except (StorageLocationError, ValueError, RuntimeError) as exc:
+        _fail(str(exc))
+        return
+
+    console.print(
+        f"[green]Installed[/green] [bold]{record.id}[/bold] "
+        f"(task={record.task}, size={_format_bytes(record.size_bytes)}) -> {record.local_path}"
+    )
+
+
+@models_app.command("list")
+def models_list_cmd(ctx: typer.Context) -> None:
+    """List locally installed models stored on F:."""
+    _, registry = _resolve_context(ctx)
+    records = registry.list_models()
+    if not records:
+        console.print(
+            "No models installed yet. Run [bold]openredundancy models catalog[/bold] to browse."
+        )
+        return
+
+    table = Table(title="Installed Offline Models (F:)")
+    table.add_column("ID", style="bold cyan", no_wrap=True)
+    table.add_column("Repo ID")
+    table.add_column("Task", style="green")
+    table.add_column("Size")
+    table.add_column("Local Path")
+    for rec in records:
+        table.add_row(rec.id, rec.repo_id, rec.task, _format_bytes(rec.size_bytes), rec.local_path)
+    console.print(table)
+
+
+@models_app.command("info")
+def models_info_cmd(
+    ctx: typer.Context,
+    identifier: str = typer.Argument(..., help="Model ID or Hugging Face repo ID."),
+) -> None:
+    """Show metadata and local F: path for an installed model."""
+    _, registry = _resolve_context(ctx)
+    record = registry.get_model(identifier)
+    if record is None:
+        _fail(f"Model {identifier!r} is not installed.")
+        return
+
+    table = Table(title=f"Model: {record.id}", show_header=False)
+    table.add_column("Field", style="bold cyan")
+    table.add_column("Value")
+    table.add_row("ID", record.id)
+    table.add_row("Repo ID", record.repo_id)
+    table.add_row("Task", record.task)
+    table.add_row("Revision", record.revision)
+    table.add_row("Local Path", record.local_path)
+    table.add_row("On disk", "yes" if Path(record.local_path).is_dir() else "MISSING")
+    table.add_row("Size", _format_bytes(record.size_bytes))
+    table.add_row("Architectures", ", ".join(record.architectures) or "unknown")
+    table.add_row("Downloaded", record.downloaded_at)
+    if record.notes:
+        table.add_row("Notes", record.notes)
+    console.print(table)
+
+
+@models_app.command("run")
+def models_run_cmd(
+    ctx: typer.Context,
+    identifier: str = typer.Argument(..., help="Installed model ID or repo ID."),
+    prompt: str = typer.Option(..., "--prompt", "-p", help="Prompt text or local media file path."),
+    kb: str | None = typer.Option(
+        None, "--kb", help="Optional offline knowledge source ID to retrieve RAG context from."
+    ),
+    top_k: int = typer.Option(3, "--top-k", min=1, help="Knowledge hits to inject when --kb used."),
+    context: str | None = typer.Option(None, "--context", help="Explicit context text (e.g. QA)."),
+    labels: str | None = typer.Option(
+        None, "--labels", help="Comma-separated labels for zero-shot-classification."
+    ),
+    task: str | None = typer.Option(None, "--task", help="Override detected task type."),
+    max_new_tokens: int = typer.Option(256, "--max-new-tokens", min=1),
+    temperature: float = typer.Option(0.2, "--temperature", min=0.0),
+    device: str = typer.Option("auto", "--device", help="auto, cuda, or cpu."),
+) -> None:
+    """Run an installed Hugging Face model strictly offline from F:."""
+    config, registry = _resolve_context(ctx)
+
+    contexts: list[dict[str, str]] | None = None
+    if kb:
+        try:
+            hits = search_knowledge(config, registry, prompt, source_id=kb, limit=top_k)
+        except KnowledgeNotFoundError as exc:
+            _fail(str(exc))
+            return
+        contexts = [
+            {"title": h["title"], "source": h["source_id"], "snippet": h["snippet"]} for h in hits
+        ]
+
+    candidate_labels = (
+        [label.strip() for label in labels.split(",") if label.strip()] if labels else None
+    )
+
+    try:
+        result = run_model_offline(
+            config,
+            registry,
+            identifier,
+            prompt,
+            context=context,
+            contexts=contexts,
+            candidate_labels=candidate_labels,
+            max_new_tokens=max_new_tokens,
+            temperature=temperature,
+            device=device,
+            task_override=task,
+        )
+    except (ModelNotFoundError, ModelOfflineError, StorageLocationError, ValueError) as exc:
+        _fail(str(exc))
+        return
+
+    if result["task"] == "feature-extraction":
+        dims = result.get("dimensions", 0)
+        preview = ", ".join(f"{x:.4f}" for x in result.get("vector", [])[:8])
+        console.print(f"[green]Embedding ({dims} dims):[/green] [{preview}, ...]")
+    else:
+        console.print(str(result["output"]))
+
+
+@models_app.command("chat")
+def models_chat_cmd(
+    ctx: typer.Context,
+    identifier: str = typer.Argument(..., help="Installed text-generation model ID or repo ID."),
+    kb: str | None = typer.Option(
+        None, "--kb", help="Optional offline knowledge source ID for live local RAG per turn."
+    ),
+    top_k: int = typer.Option(3, "--top-k", min=1),
+    system: str = typer.Option(
+        "You are an offline emergency reference assistant. Be clear, accurate, and concise.",
+        "--system",
+        help="System prompt.",
+    ),
+    max_new_tokens: int = typer.Option(256, "--max-new-tokens", min=1),
+    temperature: float = typer.Option(0.2, "--temperature", min=0.0),
+    device: str = typer.Option("auto", "--device"),
+) -> None:
+    """Start an interactive strictly-offline chat session with a local model."""
+    config, registry = _resolve_context(ctx)
+    record = registry.get_model(identifier)
+    if record is None:
+        _fail(f"Model {identifier!r} is not installed.")
+        return
+
+    history: list[dict[str, str]] = []
+    console.print(
+        f"[bold green]Offline chat started[/bold green] with [bold]{record.id}[/bold]. "
+        "Type [cyan]/quit[/cyan] or [cyan]exit[/cyan] to leave."
+    )
+    while True:
+        try:
+            user_input = console.input("[bold cyan]You>[/bold cyan] ").strip()
+        except (EOFError, KeyboardInterrupt):
+            console.print("\nExiting offline chat.")
+            break
+        if not user_input:
+            continue
+        if user_input.lower() in {"/quit", "/exit", "exit", "quit"}:
+            console.print("Exiting offline chat.")
+            break
+
+        contexts: list[dict[str, str]] | None = None
+        if kb:
+            hits = search_knowledge(config, registry, user_input, source_id=kb, limit=top_k)
+            contexts = [
+                {"title": h["title"], "source": h["source_id"], "snippet": h["snippet"]}
+                for h in hits
+            ]
+
+        turn_prompt = format_chat_prompt(
+            history,
+            user_input,
+            system_prompt=system,
+            contexts=contexts,
+        )
+        try:
+            result = run_model_offline(
+                config,
+                registry,
+                record.id,
+                turn_prompt,
+                max_new_tokens=max_new_tokens,
+                temperature=temperature,
+                device=device,
+            )
+        except (ModelNotFoundError, ModelOfflineError, StorageLocationError, ValueError) as exc:
+            _fail(str(exc))
+            return
+
+        reply = str(result["output"])
+        console.print(f"[bold green]Assistant>[/bold green] {reply}")
+        history.append({"role": "user", "content": user_input})
+        history.append({"role": "assistant", "content": reply})
+
+
+@models_app.command("remove")
+def models_remove_cmd(
+    ctx: typer.Context,
+    identifier: str = typer.Argument(..., help="Installed model ID or repo ID."),
+    keep_files: bool = typer.Option(
+        False, "--keep-files", help="Unregister model without deleting files on F:."
+    ),
+) -> None:
+    """Remove an installed model from the registry (and optionally delete F: files)."""
+    config, registry = _resolve_context(ctx)
+    try:
+        removed = remove_model(config, registry, identifier, delete_files=not keep_files)
+    except (ModelNotFoundError, StorageLocationError) as exc:
+        _fail(str(exc))
+        return
+    console.print(f"[yellow]Removed model[/yellow] [bold]{removed.id}[/bold].")
+
+
+# --- Knowledge Subcommands ----------------------------------------------------
+
+
+@knowledge_app.command("catalog")
+def knowledge_catalog_cmd() -> None:
+    """List curated downloadable offline knowledge archives (Wikipedia, Kiwix, medical, repair)."""
+    table = Table(title="Curated Offline Knowledge Catalog")
+    table.add_column("ID", style="bold cyan", no_wrap=True)
+    table.add_column("Title", style="green")
+    table.add_column("Kind")
+    table.add_column("Approx Size")
+    table.add_column("Description")
+    for item in KNOWLEDGE_CATALOG:
+        table.add_row(
+            str(item["id"]),
+            str(item["title"]),
+            str(item["kind"]),
+            str(item["approx_size"]),
+            str(item["description"]),
+        )
+    console.print(table)
+
+
+@knowledge_app.command("download-wikipedia")
+def knowledge_download_wikipedia_cmd(
+    ctx: typer.Context,
+    edition: str = typer.Option(
+        "simple", "--edition", help="Wikipedia dump edition: 'simple' (~300 MB) or 'en' (~24 GB)."
+    ),
+    source_id: str | None = typer.Option(None, "--source-id", help="Optional custom source ID."),
+    max_articles: int | None = typer.Option(
+        None, "--max-articles", min=1, help="Optional cap on indexed articles (for quick testing)."
+    ),
+    no_index: bool = typer.Option(
+        False, "--no-index", help="Download archive to F: without building the FTS5 index yet."
+    ),
+) -> None:
+    """Download a Wikipedia XML.bz2 dump to F: and build an offline SQLite FTS5 index."""
+    config, registry = _resolve_context(ctx)
+    with Progress(
+        TextColumn("[bold blue]{task.description}"),
+        BarColumn(),
+        DownloadColumn(),
+        TransferSpeedColumn(),
+        console=console,
+    ) as progress:
+        task_id = progress.add_task(f"Wikipedia ({edition})", total=None)
+
+        def _on_progress(downloaded: int, total: int | None) -> None:
+            progress.update(task_id, completed=downloaded, total=total)
+
+        try:
+            record = download_wikipedia(
+                config,
+                registry,
+                edition=edition,
+                source_id=source_id,
+                max_articles=max_articles,
+                index=not no_index,
+                progress_cb=_on_progress,
+            )
+        except (KnowledgeError, StorageLocationError, ValueError) as exc:
+            _fail(str(exc))
+            return
+
+    console.print(
+        f"[green]Installed[/green] [bold]{record.id}[/bold] "
+        f"({record.document_count:,} articles indexed, {_format_bytes(record.size_bytes)})"
+    )
+
+
+@knowledge_app.command("download-url")
+def knowledge_download_url_cmd(
+    ctx: typer.Context,
+    source_id: str = typer.Argument(..., help="Local source ID (e.g. wikimed-zim or manual)."),
+    url: str = typer.Argument(..., help="HTTP/HTTPS URL to download onto F:."),
+    title: str | None = typer.Option(None, "--title", help="Human-readable title."),
+    index: bool = typer.Option(False, "--index", help="Also build an FTS5 index after download."),
+    max_articles: int | None = typer.Option(None, "--max-articles", min=1),
+) -> None:
+    """Download an archive or document URL to F: with resume and SHA-256 verification."""
+    config, registry = _resolve_context(ctx)
+    with Progress(
+        TextColumn("[bold blue]{task.description}"),
+        BarColumn(),
+        DownloadColumn(),
+        TransferSpeedColumn(),
+        console=console,
+    ) as progress:
+        task_id = progress.add_task(source_id, total=None)
+
+        def _on_progress(downloaded: int, total: int | None) -> None:
+            progress.update(task_id, completed=downloaded, total=total)
+
+        try:
+            record = download_url_source(
+                config,
+                registry,
+                source_id,
+                url,
+                title=title,
+                index=index,
+                max_articles=max_articles,
+                progress_cb=_on_progress,
+            )
+        except (KnowledgeError, StorageLocationError, ValueError) as exc:
+            _fail(str(exc))
+            return
+
+    console.print(
+        f"[green]Downloaded[/green] [bold]{record.id}[/bold] "
+        f"(docs={record.document_count:,}, sha256={record.sha256[:12] if record.sha256 else 'n/a'})"
+    )
+
+
+@knowledge_app.command("ingest")
+def knowledge_ingest_cmd(
+    ctx: typer.Context,
+    source_id: str = typer.Argument(..., help="ID for the indexed knowledge source."),
+    path: Path = typer.Argument(..., help="Local file or folder to ingest offline."),
+    title: str | None = typer.Option(None, "--title", help="Human-readable title."),
+    max_articles: int | None = typer.Option(None, "--max-articles", min=1),
+    copy: bool = typer.Option(
+        False, "--copy", help="Copy raw files into F: OpenRedundancy managed storage."
+    ),
+) -> None:
+    """Ingest local docs (Markdown, TXT, HTML, JSONL, CSV, Wikipedia XML/bz2) into offline FTS5."""
+    config, registry = _resolve_context(ctx)
+    try:
+        record = ingest_local_path(
+            config,
+            registry,
+            source_id,
+            path,
+            title=title,
+            max_articles=max_articles,
+            copy_to_storage=copy,
+        )
+    except (KnowledgeError, StorageLocationError, ValueError) as exc:
+        _fail(str(exc))
+        return
+
+    console.print(
+        f"[green]Indexed[/green] [bold]{record.id}[/bold] "
+        f"({record.document_count:,} documents) -> {record.index_path}"
+    )
+
+
+@knowledge_app.command("list")
+def knowledge_list_cmd(ctx: typer.Context) -> None:
+    """List installed offline knowledge bases on F:."""
+    _, registry = _resolve_context(ctx)
+    records = registry.list_knowledge()
+    if not records:
+        console.print(
+            "No knowledge sources installed yet. Run [bold]openredundancy knowledge catalog[/bold]."
+        )
+        return
+
+    table = Table(title="Installed Offline Knowledge Sources (F:)")
+    table.add_column("ID", style="bold cyan", no_wrap=True)
+    table.add_column("Title")
+    table.add_column("Kind", style="green")
+    table.add_column("Docs", justify="right")
+    table.add_column("Size", justify="right")
+    table.add_column("Indexed")
+    for rec in records:
+        table.add_row(
+            rec.id,
+            rec.title,
+            rec.kind,
+            f"{rec.document_count:,}",
+            _format_bytes(rec.size_bytes),
+            "yes" if rec.index_path else "no",
+        )
+    console.print(table)
+
+
+@knowledge_app.command("search")
+def knowledge_search_cmd(
+    ctx: typer.Context,
+    query: str = typer.Argument(..., help="Full-text search query (runs 100% offline)."),
+    source: str | None = typer.Option(None, "--source", "-s", help="Limit to one source ID."),
+    limit: int = typer.Option(5, "--limit", "-n", min=1),
+) -> None:
+    """Search offline SQLite FTS5 knowledge indexes on F:."""
+    config, registry = _resolve_context(ctx)
+    try:
+        hits = search_knowledge(config, registry, query, source_id=source, limit=limit)
+    except KnowledgeNotFoundError as exc:
+        _fail(str(exc))
+        return
+
+    if not hits:
+        console.print(f"No offline results found for {query!r}.")
+        return
+
+    table = Table(title=f"Offline Search Results: {query}")
+    table.add_column("Source", style="cyan")
+    table.add_column("Key", style="dim")
+    table.add_column("Title", style="bold green")
+    table.add_column("Snippet")
+    for hit in hits:
+        table.add_row(hit["source_id"], hit["doc_key"], hit["title"], hit["snippet"])
+    console.print(table)
+
+
+@knowledge_app.command("read")
+def knowledge_read_cmd(
+    ctx: typer.Context,
+    source_id: str = typer.Argument(..., help="Installed knowledge source ID."),
+    doc_identifier: str = typer.Argument(..., help="Document key or article title."),
+) -> None:
+    """Read a full article from an offline knowledge base on F:."""
+    config, registry = _resolve_context(ctx)
+    try:
+        doc = get_document(config, registry, source_id, doc_identifier)
+    except KnowledgeNotFoundError as exc:
+        _fail(str(exc))
+        return
+
+    if doc is None:
+        _fail(f"Document {doc_identifier!r} not found in source {source_id!r}.")
+        return
+
+    console.print(
+        Panel(
+            doc["body"],
+            title=f"{doc['title']} [{doc['source_id']}:{doc['doc_key']}]",
+            border_style="cyan",
+        )
+    )
+
+
+@knowledge_app.command("remove")
+def knowledge_remove_cmd(
+    ctx: typer.Context,
+    source_id: str = typer.Argument(..., help="Knowledge source ID to remove."),
+    keep_files: bool = typer.Option(
+        False, "--keep-files", help="Unregister without deleting managed F: files or index."
+    ),
+) -> None:
+    """Remove a knowledge source from the registry (and optionally delete managed files)."""
+    config, registry = _resolve_context(ctx)
+    try:
+        removed = remove_knowledge(config, registry, source_id, delete_files=not keep_files)
+    except (KnowledgeNotFoundError, StorageLocationError) as exc:
+        _fail(str(exc))
+        return
+    console.print(f"[yellow]Removed knowledge source[/yellow] [bold]{removed.id}[/bold].")
+
+
+def main() -> None:
+    """Console script entry point."""
+    app()
+
+
+if __name__ == "__main__":  # pragma: no cover
+    main()
