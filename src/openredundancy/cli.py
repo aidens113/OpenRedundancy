@@ -7,6 +7,7 @@ from typing import Any
 
 import typer
 from rich.console import Console
+from rich.markup import escape as rich_escape
 from rich.panel import Panel
 from rich.progress import BarColumn, DownloadColumn, Progress, TextColumn, TransferSpeedColumn
 from rich.table import Table
@@ -17,6 +18,15 @@ from openredundancy.config import (
     StorageLocationError,
     load_storage_config,
     run_doctor,
+)
+from openredundancy.gguf import (
+    GgufError,
+    GgufRuntimeNotFoundError,
+    discover_gguf_models,
+    find_llama_cpp_binary,
+    get_llama_cpp_version,
+    install_llama_cpp_runtime,
+    is_gguf_model_dir,
 )
 from openredundancy.knowledge import (
     KNOWLEDGE_CATALOG,
@@ -62,8 +72,13 @@ knowledge_app = typer.Typer(
     help="Download, ingest, index, and search offline Wikipedia and local knowledge on F:.",
     no_args_is_help=True,
 )
+runtime_app = typer.Typer(
+    help="Inspect or install offline inference runtimes (llama.cpp for GGUF) onto F:.",
+    no_args_is_help=True,
+)
 app.add_typer(models_app, name="models")
 app.add_typer(knowledge_app, name="knowledge")
+app.add_typer(runtime_app, name="runtime")
 
 
 def _format_bytes(size_bytes: int) -> str:
@@ -208,6 +223,17 @@ def doctor_cmd(ctx: typer.Context) -> None:
     else:
         table.add_row("GPU / CUDA", "[yellow]CPU[/yellow]", "CUDA not available; CPU mode")
 
+    llama_bin = find_llama_cpp_binary(config)
+    if llama_bin is not None:
+        llama_ver = get_llama_cpp_version(llama_bin) or "detected"
+        table.add_row("GGUF (llama.cpp)", "[green]OK[/green]", f"{llama_bin} ({llama_ver})")
+    else:
+        table.add_row(
+            "GGUF (llama.cpp)",
+            "[yellow]OPTIONAL[/yellow]",
+            "Not found (run: openredundancy runtime install-llama-cpp)",
+        )
+
     console.print(table)
     if not report["ok"]:
         raise typer.Exit(code=1)
@@ -227,8 +253,15 @@ def ask_cmd(
     max_new_tokens: int = typer.Option(256, "--max-new-tokens", min=1),
     temperature: float = typer.Option(0.2, "--temperature", min=0.0),
     device: str = typer.Option("auto", "--device", help="auto, cuda, or cpu."),
+    gguf: str | None = typer.Option(
+        None, "--gguf", help="Specific GGUF quant or filename (for multi-quant GGUF repos)."
+    ),
+    gpu_layers: str = typer.Option(
+        "auto", "--gpu-layers", help="GGUF GPU layers: 'auto', 'all', 'cpu', or an integer."
+    ),
+    ctx_size: int = typer.Option(4096, "--ctx-size", min=256, help="GGUF context window size."),
 ) -> None:
-    """Search offline knowledge bases on F: and answer using a local Hugging Face model."""
+    """Search offline knowledge bases on F: and answer using a local Hugging Face or GGUF model."""
     config, registry = _resolve_context(ctx)
     hits: list[dict[str, Any]] = []
     if top_k > 0:
@@ -256,8 +289,17 @@ def ask_cmd(
             max_new_tokens=max_new_tokens,
             temperature=temperature,
             device=device,
+            gguf_file=gguf,
+            gpu_layers=gpu_layers,
+            ctx_size=ctx_size,
         )
-    except (ModelNotFoundError, ModelOfflineError, StorageLocationError, ValueError) as exc:
+    except (
+        ModelNotFoundError,
+        ModelOfflineError,
+        GgufError,
+        StorageLocationError,
+        ValueError,
+    ) as exc:
         _fail(str(exc))
         return
 
@@ -267,12 +309,16 @@ def ask_cmd(
         sources_table.add_column("Title", style="bold")
         sources_table.add_column("Snippet")
         for hit in hits:
-            sources_table.add_row(hit["source_id"], hit["title"], hit["snippet"])
+            sources_table.add_row(
+                rich_escape(str(hit["source_id"])),
+                rich_escape(str(hit["title"])),
+                rich_escape(str(hit["snippet"])),
+            )
         console.print(sources_table)
 
     console.print(
         Panel(
-            str(result["output"]),
+            rich_escape(str(result["output"])),
             title=f"{result['model_id']} ({result['task']}, offline)",
             border_style="green",
         )
@@ -510,6 +556,17 @@ def models_info_cmd(
     table.add_row("On disk", "yes" if Path(record.local_path).is_dir() else "MISSING")
     table.add_row("Size", _format_bytes(record.size_bytes))
     table.add_row("Architectures", ", ".join(record.architectures) or "unknown")
+    local_dir = Path(record.local_path)
+    gguf_entries = discover_gguf_models(local_dir) if local_dir.is_dir() else []
+    backend_label = "llama.cpp (GGUF)" if is_gguf_model_dir(local_dir) else "transformers"
+    table.add_row("Backend", backend_label)
+    if gguf_entries:
+        summary = "\n".join(
+            f"{e.name} [{e.quant_hint}, {_format_bytes(e.total_size_bytes)}"
+            + (f", {len(e.shard_paths)} shards]" if e.is_split else "]")
+            for e in gguf_entries
+        )
+        table.add_row("GGUF models", summary)
     table.add_row("Downloaded", record.downloaded_at)
     if record.notes:
         table.add_row("Notes", record.notes)
@@ -536,8 +593,15 @@ def models_run_cmd(
     max_new_tokens: int = typer.Option(256, "--max-new-tokens", min=1),
     temperature: float = typer.Option(0.2, "--temperature", min=0.0),
     device: str = typer.Option("auto", "--device", help="auto, cuda, or cpu."),
+    gguf: str | None = typer.Option(
+        None, "--gguf", help="Specific GGUF quant or filename (for multi-quant GGUF repos)."
+    ),
+    gpu_layers: str = typer.Option(
+        "auto", "--gpu-layers", help="GGUF GPU layers: 'auto', 'all', 'cpu', or an integer."
+    ),
+    ctx_size: int = typer.Option(4096, "--ctx-size", min=256, help="GGUF context window size."),
 ) -> None:
-    """Run an installed Hugging Face model strictly offline from F:."""
+    """Run an installed Hugging Face or GGUF model strictly offline from F:."""
     config, registry = _resolve_context(ctx)
 
     contexts: list[dict[str, str]] | None = None
@@ -569,8 +633,17 @@ def models_run_cmd(
             temperature=temperature,
             device=device,
             task_override=task,
+            gguf_file=gguf,
+            gpu_layers=gpu_layers,
+            ctx_size=ctx_size,
         )
-    except (ModelNotFoundError, ModelOfflineError, StorageLocationError, ValueError) as exc:
+    except (
+        ModelNotFoundError,
+        ModelOfflineError,
+        GgufError,
+        StorageLocationError,
+        ValueError,
+    ) as exc:
         _fail(str(exc))
         return
 
@@ -598,6 +671,13 @@ def models_chat_cmd(
     max_new_tokens: int = typer.Option(256, "--max-new-tokens", min=1),
     temperature: float = typer.Option(0.2, "--temperature", min=0.0),
     device: str = typer.Option("auto", "--device"),
+    gguf: str | None = typer.Option(
+        None, "--gguf", help="Specific GGUF quant or filename (for multi-quant GGUF repos)."
+    ),
+    gpu_layers: str = typer.Option(
+        "auto", "--gpu-layers", help="GGUF GPU layers: 'auto', 'all', 'cpu', or an integer."
+    ),
+    ctx_size: int = typer.Option(4096, "--ctx-size", min=256, help="GGUF context window size."),
 ) -> None:
     """Start an interactive strictly-offline chat session with a local model."""
     config, registry = _resolve_context(ctx)
@@ -646,8 +726,18 @@ def models_chat_cmd(
                 max_new_tokens=max_new_tokens,
                 temperature=temperature,
                 device=device,
+                gguf_file=gguf,
+                gpu_layers=gpu_layers,
+                ctx_size=ctx_size,
             )
-        except (ModelNotFoundError, ModelOfflineError, StorageLocationError, ValueError) as exc:
+        except (
+            ModelNotFoundError,
+            ModelOfflineError,
+            GgufRuntimeNotFoundError,
+            GgufError,
+            StorageLocationError,
+            ValueError,
+        ) as exc:
             _fail(str(exc))
             return
 
@@ -878,7 +968,12 @@ def knowledge_search_cmd(
     table.add_column("Title", style="bold green")
     table.add_column("Snippet")
     for hit in hits:
-        table.add_row(hit["source_id"], hit["doc_key"], hit["title"], hit["snippet"])
+        table.add_row(
+            rich_escape(str(hit["source_id"])),
+            rich_escape(str(hit["doc_key"])),
+            rich_escape(str(hit["title"])),
+            rich_escape(str(hit["snippet"])),
+        )
     console.print(table)
 
 
@@ -925,6 +1020,66 @@ def knowledge_remove_cmd(
         _fail(str(exc))
         return
     console.print(f"[yellow]Removed knowledge source[/yellow] [bold]{removed.id}[/bold].")
+
+
+# --- Runtime Subcommands ------------------------------------------------------
+
+
+@runtime_app.command("status")
+def runtime_status_cmd(ctx: typer.Context) -> None:
+    """Show detected offline GGUF runtime (llama.cpp) status."""
+    config, _ = _resolve_context(ctx)
+    binary = find_llama_cpp_binary(config)
+    table = Table(title="Offline GGUF Runtime (llama.cpp)", show_header=False)
+    table.add_column("Field", style="bold cyan")
+    table.add_column("Value")
+    table.add_row("Managed bin dir", str(config.llama_cpp_dir))
+    if binary is not None:
+        table.add_row("Detected binary", str(binary))
+        table.add_row("Version", get_llama_cpp_version(binary) or "unknown")
+    else:
+        table.add_row("Detected binary", "[yellow]Not found[/yellow]")
+        table.add_row(
+            "Install command",
+            "openredundancy runtime install-llama-cpp --backend cuda",
+        )
+    console.print(table)
+
+
+@runtime_app.command("install-llama-cpp")
+def runtime_install_llama_cpp_cmd(
+    ctx: typer.Context,
+    backend: str = typer.Option(
+        "cuda",
+        "--backend",
+        "-b",
+        help="Prebuilt Windows x64 backend: 'cuda' (NVIDIA), 'vulkan' (fast/small GPU), or 'cpu'.",
+    ),
+) -> None:
+    """Download and extract official prebuilt llama.cpp binaries strictly onto F:."""
+    config, _ = _resolve_context(ctx)
+    with Progress(
+        TextColumn("[bold blue]{task.description}"),
+        BarColumn(),
+        DownloadColumn(),
+        TransferSpeedColumn(),
+        console=console,
+    ) as progress:
+        task_id = progress.add_task(f"llama.cpp ({backend})", total=None)
+
+        def _on_progress(downloaded: int, total: int | None) -> None:
+            progress.update(task_id, completed=downloaded, total=total)
+
+        try:
+            meta = install_llama_cpp_runtime(config, backend=backend, progress_cb=_on_progress)
+        except (GgufError, StorageLocationError, ValueError) as exc:
+            _fail(str(exc))
+            return
+
+    console.print(
+        f"[green]Installed llama.cpp[/green] [bold]{meta['tag']}[/bold] "
+        f"(backend={meta['backend']}) -> {meta['binary']}"
+    )
 
 
 def main() -> None:

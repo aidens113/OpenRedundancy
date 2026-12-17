@@ -23,6 +23,8 @@ F:\openmodels\OpenRedundancy\
   .venv\                         Isolated Python virtual environment (on F:)
   data\                          Gitignored local store (all persistent data)
     registry.json                Atomic manifest of installed models and knowledge bases
+    bin\
+      llama.cpp\                 Managed offline llama.cpp binaries for GGUF models
     models\
       <model-slug>\              Self-contained HF snapshot (local_dir_use_symlinks=False)
     knowledge\
@@ -79,6 +81,10 @@ cli.py
   cleanup, resumable streaming HTTP downloader with SHA-256 verification, recursive local file
   ingester (`.md`, `.txt`, `.html`, `.json`, `.jsonl`, `.csv`, `.xml`, `.bz2`), optional
   Hugging Face dataset ingester, and SQLite FTS5 BM25 indexer/searcher/reader.
+- **`gguf.py`**: Offline GGUF model discovery (split-shard grouping, auxiliary file filtering,
+  `mmproj` pairing, quant selection), `llama.cpp` runtime discovery (managed `data/bin/llama.cpp`,
+  sibling `../llama.cpp/build/bin`, `OPENREDUNDANCY_LLAMA_CPP_BIN`, or `PATH`), prebuilt release
+  installer (`install_llama_cpp_runtime`), and strictly offline GGUF inference (`run_gguf_offline`).
 - **`cli.py`**: Typer + Rich command-line tool exposed as `openredundancy` and `ored`.
 
 ## Project-Local MeritPrompts Setup
