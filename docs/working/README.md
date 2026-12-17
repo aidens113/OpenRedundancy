@@ -15,7 +15,12 @@ pairing are defined in
 | Document | Owner | Lines | Scope | Paired |
 | --- | --- | --- | --- | --- |
 | [agent-working-doc-protocol.md](./agent-working-doc-protocol.md) | Senior supervisor agent | 171 | How the supervisor and workers use `docs/working/` as durable memory and as the coordination substrate for multi-agent work. | none |
-| [bootstrap-openredundancy.md](./bootstrap-openredundancy.md) | Lead supervisor | 96 | Set up OpenRedundancy with project-local MeritPrompts hooks/files, F-drive enforced storage, multi-type Hugging Face transformers CLI, offline Wikipedia/knowledge FTS5 engine, and automated tests. | none |
+
+## Complete
+
+| Document | Owner | Lines | Scope | Paired |
+| --- | --- | --- | --- | --- |
+| [bootstrap-openredundancy.md](./bootstrap-openredundancy.md) | Lead supervisor | 83 | Set up OpenRedundancy with project-local MeritPrompts hooks/files, F-drive enforced storage, multi-type Hugging Face transformers CLI, offline Wikipedia/knowledge FTS5 engine, and automated tests. | none |
 
 ⚠ marks documents over the 800-line compaction threshold (0 of 2 here).
 Compact them the next time work touches them; do not schedule a bulk rewrite.
