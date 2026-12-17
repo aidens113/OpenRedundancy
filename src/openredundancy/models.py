@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import shutil
 from dataclasses import asdict, dataclass
@@ -316,6 +317,36 @@ def search_hub_models(
     return results
 
 
+def list_hub_files(
+    config: StorageConfig,
+    repo_or_key: str,
+    *,
+    revision: str = "main",
+    token: str | None = None,
+    pattern: str | None = None,
+) -> list[dict[str, Any]]:
+    """List files and sizes in a Hugging Face repository online before downloading."""
+    repo_id, _ = resolve_model_repo_id(repo_or_key)
+    apply_environment(config, offline=False)
+
+    from huggingface_hub import HfApi  # type: ignore[import-not-found]
+
+    api = HfApi(token=token)
+    files: list[dict[str, Any]] = []
+    for entry in api.list_repo_tree(repo_id=repo_id, revision=revision, recursive=True):
+        # Skip folder entries (RepoFolder has no size attribute or type == "directory").
+        size = getattr(entry, "size", None)
+        path = str(getattr(entry, "path", "") or getattr(entry, "rfilename", ""))
+        if not path or size is None:
+            continue
+        if pattern and not fnmatch.fnmatch(path.lower(), pattern.lower()):
+            continue
+        files.append({"path": path, "size_bytes": int(size)})
+
+    files.sort(key=lambda item: item["path"].lower())
+    return files
+
+
 def _is_nli_config(cfg: dict[str, Any]) -> bool:
     id2label = cfg.get("id2label")
     if not isinstance(id2label, dict):
@@ -486,7 +517,6 @@ def download_model(
         "repo_id": cleaned_repo,
         "revision": revision,
         "local_dir": str(target_dir),
-        "local_dir_use_symlinks": False,
         "cache_dir": str(config.hf_hub_cache),
     }
     if token is not None:

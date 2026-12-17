@@ -54,10 +54,14 @@ openredundancy models catalog
 openredundancy models search "qwen3" --task text-generation
 openredundancy knowledge catalog
 
+# Inspect files & sizes inside a multi-quant repo before downloading
+openredundancy models files org/multi-quant-repo --filter "*Q8_0*"
+
 # Download ANY Hugging Face model (by repo ID, full HF URL, or short catalog key)
 openredundancy models download qwen3-4b
 openredundancy models download Qwen/Qwen3-VL-4B-Instruct
 openredundancy models download https://huggingface.co/openai/whisper-large-v3-turbo
+openredundancy models download org/multi-quant-repo --allow "*Q8_0*" --allow "*.json"
 openredundancy models download BAAI/bge-m3 --task feature-extraction
 
 # Download & index Simple English Wikipedia (~250 MB compressed) or full English Wikipedia

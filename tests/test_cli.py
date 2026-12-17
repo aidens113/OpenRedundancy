@@ -105,6 +105,38 @@ def test_models_search_cli(
     assert "open" in res.stdout
 
 
+def test_models_files_cli_and_allow_patterns(
+    isolated_cli: StorageConfig,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        cli,
+        "list_hub_files",
+        lambda cfg, repo, **kw: [
+            {"path": "Q8_0/model-00001.gguf", "size_bytes": 1024 * 1024 * 500},
+        ],
+    )
+    res_files = runner.invoke(cli.app, ["models", "files", "demo/gguf-repo", "--filter", "*Q8*"])
+    assert res_files.exit_code == 0
+    assert "Q8_0/model-00001.gguf" in res_files.stdout
+
+    captured_allow: list[object] = []
+
+    def _fake_dl(cfg: StorageConfig, reg: Registry, repo: str, **kw: object) -> ModelRecord:
+        captured_allow.append(kw.get("allow_patterns"))
+        return ModelRecord(
+            id="demo--gguf-repo", repo_id=repo, task="text-generation", local_path="x"
+        )
+
+    monkeypatch.setattr(cli, "download_model", _fake_dl)
+    res_dl = runner.invoke(
+        cli.app,
+        ["models", "download", "demo/gguf-repo", "--allow", "*Q8_0*", "--allow", "*.json"],
+    )
+    assert res_dl.exit_code == 0
+    assert captured_allow == [["*Q8_0*", "*.json"]]
+
+
 def test_knowledge_ingest_search_read_and_remove(
     isolated_cli: StorageConfig,
     tmp_path: Path,

@@ -23,6 +23,7 @@ from openredundancy.models import (
     format_rag_prompt,
     get_catalog_entry,
     list_catalog,
+    list_hub_files,
     remove_model,
     resolve_model_repo_id,
     run_model_offline,
@@ -227,7 +228,7 @@ def test_download_model_verifies_f_drive_and_no_symlinks(
 
     assert ensured["called"] is True
     assert Path(captured["kwargs"]["local_dir"]).drive.upper() == "F:"
-    assert captured["kwargs"]["local_dir_use_symlinks"] is False
+    assert "local_dir_use_symlinks" not in captured["kwargs"]
     assert captured["kwargs"]["revision"] == "v1.0"
     assert captured["kwargs"]["token"] == "hf_test_token"
     assert captured["kwargs"]["allow_patterns"] == ["*.safetensors", "*.json"]
@@ -785,5 +786,42 @@ def test_run_model_offline_image_text_to_text_vlm(
             image="https://example.com/pic.png",
             device="cpu",
         )
+
+
+def test_list_hub_files_filters_and_sorts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = StorageConfig(data_dir=tmp_path / "data", allow_non_f_drive=True)
+
+    class _FakeEntry:
+        def __init__(self, path: str, size: int | None) -> None:
+            self.path = path
+            self.size = size
+
+    class _FakeHfApi:
+        def __init__(self, token: str | None = None) -> None:
+            self.token = token
+
+        def list_repo_tree(self, **kwargs: Any) -> list[_FakeEntry]:
+            return [
+                _FakeEntry("folder", None),
+                _FakeEntry("Q8_0/model-00001.gguf", 10_000_000),
+                _FakeEntry("Q4_K_M/model.gguf", 5_000_000),
+                _FakeEntry("README.md", 1200),
+            ]
+
+    fake_hub = types.ModuleType("huggingface_hub")
+    fake_hub.HfApi = _FakeHfApi  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "huggingface_hub", fake_hub)
+
+    all_files = list_hub_files(cfg, "demo/repo")
+    assert [f["path"] for f in all_files] == [
+        "Q4_K_M/model.gguf",
+        "Q8_0/model-00001.gguf",
+        "README.md",
+    ]
+    q8_only = list_hub_files(cfg, "demo/repo", pattern="*Q8_0*")
+    assert [f["path"] for f in q8_only] == ["Q8_0/model-00001.gguf"]
 
 

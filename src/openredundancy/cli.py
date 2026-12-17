@@ -35,6 +35,7 @@ from openredundancy.models import (
     download_model,
     format_chat_prompt,
     list_catalog,
+    list_hub_files,
     remove_model,
     resolve_model_repo_id,
     run_model_offline,
@@ -360,6 +361,52 @@ def models_search_cmd(
     console.print("Download any result with: [bold]openredundancy models download <Repo ID>[/bold]")
 
 
+@models_app.command("files")
+def models_files_cmd(
+    ctx: typer.Context,
+    repo_id: str = typer.Argument(
+        ...,
+        help="Any HF repo ID (org/model), full huggingface.co URL, or catalog key.",
+    ),
+    filter_pattern: str | None = typer.Option(
+        None,
+        "--filter",
+        "-f",
+        help="Optional case-insensitive glob filter (e.g. '*Q8_0*' or '*.gguf').",
+    ),
+    revision: str = typer.Option("main", "--revision", help="HF git branch, tag, or commit."),
+    token: str | None = typer.Option(None, "--token", envvar="HF_TOKEN", help="Optional HF token."),
+) -> None:
+    """List files and sizes inside a Hugging Face repo online before downloading."""
+    config, _ = _resolve_context(ctx)
+    try:
+        resolved_repo, _ = resolve_model_repo_id(repo_id)
+        files = list_hub_files(
+            config, resolved_repo, revision=revision, token=token, pattern=filter_pattern
+        )
+    except Exception as exc:
+        _fail(str(exc))
+        return
+
+    if not files:
+        console.print(f"No matching files found in {resolved_repo!r}.")
+        return
+
+    total_bytes = sum(f["size_bytes"] for f in files)
+    table = Table(
+        title=f"Files in {resolved_repo} ({len(files)} files, {_format_bytes(total_bytes)})"
+    )
+    table.add_column("Path", style="green")
+    table.add_column("Size", justify="right", no_wrap=True)
+    for item in files:
+        table.add_row(str(item["path"]), _format_bytes(item["size_bytes"]))
+    console.print(table)
+    console.print(
+        "Tip: Download specific files only with "
+        f"[bold]openredundancy models download {resolved_repo} --allow \"*pattern*\"[/bold]"
+    )
+
+
 @models_app.command("download")
 def models_download_cmd(
     ctx: typer.Context,
@@ -370,6 +417,18 @@ def models_download_cmd(
     task: str = typer.Option("auto", "--task", help="HF task type or 'auto'."),
     name: str | None = typer.Option(None, "--name", help="Optional local alias/slug."),
     revision: str = typer.Option("main", "--revision", help="HF git branch, tag, or commit."),
+    allow: list[str] | None = typer.Option(
+        None,
+        "--allow",
+        "-a",
+        help="Only download files matching glob pattern (repeatable, e.g. --allow '*Q8_0*').",
+    ),
+    ignore: list[str] | None = typer.Option(
+        None,
+        "--ignore",
+        "-i",
+        help="Skip files matching glob pattern (repeatable, e.g. --ignore '*.bin').",
+    ),
     token: str | None = typer.Option(None, "--token", envvar="HF_TOKEN", help="Optional HF token."),
     notes: str = typer.Option("", "--notes", help="Optional notes stored in registry."),
 ) -> None:
@@ -392,6 +451,8 @@ def models_download_cmd(
             name=name,
             revision=revision,
             token=token,
+            allow_patterns=allow or None,
+            ignore_patterns=ignore or None,
             notes=notes,
         )
     except (StorageLocationError, ValueError, RuntimeError) as exc:
