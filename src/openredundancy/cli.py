@@ -21,7 +21,6 @@ from openredundancy.config import (
 )
 from openredundancy.gguf import (
     GgufError,
-    GgufRuntimeNotFoundError,
     discover_gguf_models,
     find_llama_cpp_binary,
     get_llama_cpp_version,
@@ -43,7 +42,6 @@ from openredundancy.models import (
     ModelNotFoundError,
     ModelOfflineError,
     download_model,
-    format_chat_prompt,
     list_catalog,
     list_hub_files,
     remove_model,
@@ -52,6 +50,7 @@ from openredundancy.models import (
     search_hub_models,
 )
 from openredundancy.registry import Registry
+from openredundancy.wizard import DEFAULT_SYSTEM_PROMPT, OfflineWizard
 
 console = Console()
 err_console = Console(stderr=True)
@@ -237,6 +236,48 @@ def doctor_cmd(ctx: typer.Context) -> None:
     console.print(table)
     if not report["ok"]:
         raise typer.Exit(code=1)
+
+
+@app.command("wizard")
+@app.command("shell")
+def wizard_cmd(
+    ctx: typer.Context,
+    model: str | None = typer.Option(
+        None, "--model", "-m", help="Optional model ID to load immediately at startup."
+    ),
+    kb: str | None = typer.Option(
+        None, "--kb", help="Optional offline knowledge base ID to attach for RAG."
+    ),
+    gguf: str | None = typer.Option(
+        None, "--gguf", help="Specific GGUF quant or filename (for multi-quant GGUF repos)."
+    ),
+    gpu_layers: str = typer.Option(
+        "auto", "--gpu-layers", help="GGUF GPU layers: 'auto', 'all', 'cpu', or an integer."
+    ),
+    ctx_size: int = typer.Option(4096, "--ctx-size", min=256, help="GGUF context window size."),
+    max_new_tokens: int = typer.Option(512, "--max-new-tokens", min=1),
+    temperature: float = typer.Option(0.2, "--temperature", min=0.0),
+    top_k: int = typer.Option(3, "--top-k", min=0),
+    device: str = typer.Option("auto", "--device", help="auto, cuda, or cpu."),
+    show_thinking: bool = typer.Option(
+        False, "--show-thinking", help="Stream reasoning tokens from thinking models live."
+    ),
+) -> None:
+    """Launch the interactive offline wizard (load once, stream chat + tok/s, auto-unload)."""
+    config, registry = _resolve_context(ctx)
+    wizard = OfflineWizard(
+        config,
+        registry,
+        console=console,
+        gpu_layers=gpu_layers,
+        ctx_size=ctx_size,
+        max_new_tokens=max_new_tokens,
+        temperature=temperature,
+        top_k=top_k,
+        device=device,
+        show_thinking=show_thinking,
+    )
+    wizard.run(initial_model=model, initial_kb=kb, initial_gguf=gguf)
 
 
 @app.command("ask")
@@ -658,17 +699,17 @@ def models_run_cmd(
 @models_app.command("chat")
 def models_chat_cmd(
     ctx: typer.Context,
-    identifier: str = typer.Argument(..., help="Installed text-generation model ID or repo ID."),
+    identifier: str = typer.Argument(..., help="Installed model ID or repo ID."),
     kb: str | None = typer.Option(
         None, "--kb", help="Optional offline knowledge source ID for live local RAG per turn."
     ),
     top_k: int = typer.Option(3, "--top-k", min=1),
     system: str = typer.Option(
-        "You are an offline emergency reference assistant. Be clear, accurate, and concise.",
+        DEFAULT_SYSTEM_PROMPT,
         "--system",
         help="System prompt.",
     ),
-    max_new_tokens: int = typer.Option(256, "--max-new-tokens", min=1),
+    max_new_tokens: int = typer.Option(512, "--max-new-tokens", min=1),
     temperature: float = typer.Option(0.2, "--temperature", min=0.0),
     device: str = typer.Option("auto", "--device"),
     gguf: str | None = typer.Option(
@@ -678,73 +719,30 @@ def models_chat_cmd(
         "auto", "--gpu-layers", help="GGUF GPU layers: 'auto', 'all', 'cpu', or an integer."
     ),
     ctx_size: int = typer.Option(4096, "--ctx-size", min=256, help="GGUF context window size."),
+    show_thinking: bool = typer.Option(
+        False, "--show-thinking", help="Stream reasoning tokens from thinking models live."
+    ),
 ) -> None:
-    """Start an interactive strictly-offline chat session with a local model."""
+    """Load a model ONCE into memory and start a streaming offline chat (auto-unloads on exit)."""
     config, registry = _resolve_context(ctx)
-    record = registry.get_model(identifier)
-    if record is None:
+    if registry.get_model(identifier) is None:
         _fail(f"Model {identifier!r} is not installed.")
         return
 
-    history: list[dict[str, str]] = []
-    console.print(
-        f"[bold green]Offline chat started[/bold green] with [bold]{record.id}[/bold]. "
-        "Type [cyan]/quit[/cyan] or [cyan]exit[/cyan] to leave."
+    wizard = OfflineWizard(
+        config,
+        registry,
+        console=console,
+        system_prompt=system,
+        gpu_layers=gpu_layers,
+        ctx_size=ctx_size,
+        max_new_tokens=max_new_tokens,
+        temperature=temperature,
+        top_k=top_k,
+        device=device,
+        show_thinking=show_thinking,
     )
-    while True:
-        try:
-            user_input = console.input("[bold cyan]You>[/bold cyan] ").strip()
-        except (EOFError, KeyboardInterrupt):
-            console.print("\nExiting offline chat.")
-            break
-        if not user_input:
-            continue
-        if user_input.lower() in {"/quit", "/exit", "exit", "quit"}:
-            console.print("Exiting offline chat.")
-            break
-
-        contexts: list[dict[str, str]] | None = None
-        if kb:
-            hits = search_knowledge(config, registry, user_input, source_id=kb, limit=top_k)
-            contexts = [
-                {"title": h["title"], "source": h["source_id"], "snippet": h["snippet"]}
-                for h in hits
-            ]
-
-        turn_prompt = format_chat_prompt(
-            history,
-            user_input,
-            system_prompt=system,
-            contexts=contexts,
-        )
-        try:
-            result = run_model_offline(
-                config,
-                registry,
-                record.id,
-                turn_prompt,
-                max_new_tokens=max_new_tokens,
-                temperature=temperature,
-                device=device,
-                gguf_file=gguf,
-                gpu_layers=gpu_layers,
-                ctx_size=ctx_size,
-            )
-        except (
-            ModelNotFoundError,
-            ModelOfflineError,
-            GgufRuntimeNotFoundError,
-            GgufError,
-            StorageLocationError,
-            ValueError,
-        ) as exc:
-            _fail(str(exc))
-            return
-
-        reply = str(result["output"])
-        console.print(f"[bold green]Assistant>[/bold green] {reply}")
-        history.append({"role": "user", "content": user_input})
-        history.append({"role": "assistant", "content": reply})
+    wizard.run(initial_model=identifier, initial_kb=kb, initial_gguf=gguf)
 
 
 @models_app.command("remove")

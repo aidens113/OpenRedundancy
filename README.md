@@ -88,16 +88,18 @@ openredundancy knowledge read simplewiki "Water purification"
 openredundancy runtime install-llama-cpp --backend cuda
 openredundancy runtime status
 
-# Run any local Hugging Face or GGUF model strictly offline
+# Launch the interactive offline wizard (load model ONCE, stream chat + tok/s, search KBs, auto-unload)
+openredundancy wizard
+openredundancy shell
+
+# Or jump directly into persistent streaming chat with a model + Wikipedia RAG
+openredundancy models chat miaomiao1233--qwen4-35b-a3b-uncensored-q8-gguf --kb wikipedia-simple
+
+# One-shot offline commands (loads model for a single command and exits)
 openredundancy models run qwen--qwen3-4b --prompt "How do I purify water without power?"
 openredundancy models run miaomiao1233--qwen4-35b-a3b-uncensored-q8-gguf --gguf UD-Q4_K_XL --prompt "Explain water boiling"
 openredundancy models run qwen--qwen3-vl-4b-instruct --image F:\diagram.png --prompt "Explain this circuit"
-
-# Grounded offline Q&A (works identically for both transformers and GGUF models)
 openredundancy ask qwen--qwen3-4b "How do I purify water without power?" --kb wikipedia-simple
-
-# Interactive offline chat (with optional live local knowledge retrieval)
-openredundancy models chat qwen--qwen3-4b --kb wikipedia-simple
 ```
 
 ## Validation & Tests

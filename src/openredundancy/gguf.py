@@ -44,6 +44,10 @@ _BINARY_CANDIDATES_CLI = (
     "llama-cli",
     "llama-completion",
 )
+_BINARY_CANDIDATES_SERVER = (
+    "llama-server.exe",
+    "llama-server",
+)
 
 
 class GgufError(RuntimeError):
@@ -263,6 +267,35 @@ def find_llama_cpp_binary(
                 return candidate
 
     for binary_name in candidates:
+        found = shutil.which(binary_name)
+        if found:
+            return Path(found)
+    return None
+
+
+def find_llama_server_binary(config: StorageConfig) -> Path | None:
+    """Locate a local llama-server executable for persistent offline GGUF sessions."""
+    env_override = os.environ.get("OPENREDUNDANCY_LLAMA_CPP_BIN", "").strip()
+    if env_override:
+        override_path = Path(env_override)
+        if override_path.is_file():
+            if "server" in override_path.stem.lower():
+                return override_path
+            sibling_server = override_path.with_name(
+                "llama-server.exe" if override_path.suffix.lower() == ".exe" else "llama-server"
+            )
+            if sibling_server.is_file():
+                return sibling_server
+
+    for directory in _search_dirs_for_llama_cpp(config):
+        if not directory.is_dir():
+            continue
+        for binary_name in _BINARY_CANDIDATES_SERVER:
+            candidate = directory / binary_name
+            if candidate.is_file():
+                return candidate
+
+    for binary_name in _BINARY_CANDIDATES_SERVER:
         found = shutil.which(binary_name)
         if found:
             return Path(found)

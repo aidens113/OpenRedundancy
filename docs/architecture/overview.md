@@ -85,6 +85,13 @@ cli.py
   `mmproj` pairing, quant selection), `llama.cpp` runtime discovery (managed `data/bin/llama.cpp`,
   sibling `../llama.cpp/build/bin`, `OPENREDUNDANCY_LLAMA_CPP_BIN`, or `PATH`), prebuilt release
   installer (`install_llama_cpp_runtime`), and strictly offline GGUF inference (`run_gguf_offline`).
+- **`session.py`**: Persistent offline `ModelSession` layer (`GgufServerSession` via loopback-only
+  `127.0.0.1` `llama-server` with Windows kill-on-close Job Object + process-tree cleanup and SSE
+  streaming + TPS metrics; `TransformersSession` via in-process `TextIteratorStreamer` + VRAM
+  release on unload).
+- **`wizard.py`**: Stateful interactive CLI wizard (`openredundancy wizard` / `shell` / `models chat`)
+  for guided model/quant/KB loading, live token streaming with tok/s stats, offline `/search` &
+  `/read`, `/unload`, and guaranteed unload on exit/Ctrl+C.
 - **`cli.py`**: Typer + Rich command-line tool exposed as `openredundancy` and `ored`.
 
 ## Project-Local MeritPrompts Setup
