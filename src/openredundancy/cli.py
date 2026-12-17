@@ -36,7 +36,9 @@ from openredundancy.models import (
     format_chat_prompt,
     list_catalog,
     remove_model,
+    resolve_model_repo_id,
     run_model_offline,
+    search_hub_models,
 )
 from openredundancy.registry import Registry
 
@@ -286,25 +288,84 @@ def models_catalog_cmd(
 ) -> None:
     """List curated open-source Hugging Face models recommended for offline use."""
     entries = list_catalog(task=task, vram_tier=tier)
-    table = Table(title="Curated Open-Source Model Catalog")
+    table = Table(title="Curated Open-Source Model Catalog", show_lines=True)
     table.add_column("Key", style="bold cyan", no_wrap=True)
-    table.add_column("Repo ID", style="green", no_wrap=True)
-    table.add_column("Task")
-    table.add_column("Tier")
-    table.add_column("Approx Size")
-    table.add_column("Description")
+    table.add_column("Model / Description", min_width=30)
+    table.add_column("Task", style="magenta")
+    table.add_column("Tier / Size")
     for item in entries:
         table.add_row(
-            item.key, item.repo_id, item.task, item.vram_tier, item.size_hint, item.description
+            item.key,
+            f"[green]{item.repo_id}[/green]\n[dim]{item.description}[/dim]",
+            item.task,
+            f"{item.vram_tier}\n[dim]{item.size_hint}[/dim]",
         )
     console.print(table)
+
+
+@models_app.command("search")
+def models_search_cmd(
+    ctx: typer.Context,
+    query: str = typer.Argument(
+        ..., help="Search term for Hugging Face Hub (e.g. 'qwen3', 'whisper')."
+    ),
+    task: str | None = typer.Option(None, "--task", help="Optional HF pipeline tag filter."),
+    limit: int = typer.Option(10, "--limit", "-n", min=1, max=50),
+    all_formats: bool = typer.Option(
+        False,
+        "--all-formats",
+        help="Include non-transformers repos (e.g. GGUF/ONNX) in search results.",
+    ),
+    token: str | None = typer.Option(None, "--token", envvar="HF_TOKEN", help="Optional HF token."),
+) -> None:
+    """Search Hugging Face Hub online to find any downloadable model."""
+    config, _ = _resolve_context(ctx)
+    try:
+        hits = search_hub_models(
+            config,
+            query,
+            task=task,
+            limit=limit,
+            token=token,
+            transformers_only=not all_formats,
+        )
+    except (ValueError, RuntimeError) as exc:
+        _fail(str(exc))
+        return
+
+    if not hits:
+        console.print(f"No Hugging Face models found for {query!r}.")
+        return
+
+    table = Table(title=f"Hugging Face Hub Models: {query}")
+    table.add_column("Repo ID", style="green", no_wrap=True)
+    table.add_column("Task", style="cyan")
+    table.add_column("Downloads", justify="right")
+    table.add_column("Likes", justify="right")
+    table.add_column("Access")
+    for item in hits:
+        access = (
+            "[yellow]gated (needs HF_TOKEN)[/yellow]"
+            if item["gated"]
+            else "[green]open[/green]"
+        )
+        table.add_row(
+            str(item["repo_id"]),
+            str(item["task"]),
+            f"{item['downloads']:,}",
+            f"{item['likes']:,}",
+            access,
+        )
+    console.print(table)
+    console.print("Download any result with: [bold]openredundancy models download <Repo ID>[/bold]")
 
 
 @models_app.command("download")
 def models_download_cmd(
     ctx: typer.Context,
     repo_id: str = typer.Argument(
-        ..., help="Hugging Face repo ID (e.g. Qwen/Qwen2.5-3B-Instruct)."
+        ...,
+        help="Any HF repo ID (org/model), full huggingface.co URL, or catalog key (e.g. qwen3-4b).",
     ),
     task: str = typer.Option("auto", "--task", help="HF task type or 'auto'."),
     name: str | None = typer.Option(None, "--name", help="Optional local alias/slug."),
@@ -312,9 +373,16 @@ def models_download_cmd(
     token: str | None = typer.Option(None, "--token", envvar="HF_TOKEN", help="Optional HF token."),
     notes: str = typer.Option("", "--notes", help="Optional notes stored in registry."),
 ) -> None:
-    """Download a Hugging Face model snapshot online strictly into F: storage."""
+    """Download any Hugging Face model snapshot online strictly into F: storage."""
     config, registry = _resolve_context(ctx)
-    console.print(f"Downloading [bold]{repo_id}[/bold] onto [cyan]{config.models_dir}[/cyan]...")
+    try:
+        resolved_repo, _ = resolve_model_repo_id(repo_id)
+    except ValueError as exc:
+        _fail(str(exc))
+        return
+    console.print(
+        f"Downloading [bold]{resolved_repo}[/bold] onto [cyan]{config.models_dir}[/cyan]..."
+    )
     try:
         record = download_model(
             config,
@@ -400,6 +468,9 @@ def models_run_cmd(
     labels: str | None = typer.Option(
         None, "--labels", help="Comma-separated labels for zero-shot-classification."
     ),
+    image: Path | None = typer.Option(
+        None, "--image", help="Local image file path for image-text-to-text vision-language models."
+    ),
     task: str | None = typer.Option(None, "--task", help="Override detected task type."),
     max_new_tokens: int = typer.Option(256, "--max-new-tokens", min=1),
     temperature: float = typer.Option(0.2, "--temperature", min=0.0),
@@ -432,6 +503,7 @@ def models_run_cmd(
             context=context,
             contexts=contexts,
             candidate_labels=candidate_labels,
+            image=image,
             max_new_tokens=max_new_tokens,
             temperature=temperature,
             device=device,

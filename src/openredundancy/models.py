@@ -29,6 +29,7 @@ SUPPORTED_TASKS: tuple[str, ...] = (
     "text-classification",
     "zero-shot-classification",
     "image-to-text",
+    "image-text-to-text",
 )
 
 _TEXT_TOKENIZER_TASKS: frozenset[str] = frozenset(
@@ -77,100 +78,140 @@ class CatalogModel:
 
 MODEL_CATALOG: tuple[CatalogModel, ...] = (
     CatalogModel(
-        key="smollm2-360m",
-        repo_id="HuggingFaceTB/SmolLM2-360M-Instruct",
+        key="qwen3-0.6b",
+        repo_id="Qwen/Qwen3-0.6B",
         task="text-generation",
         vram_tier="tiny/cpu",
-        size_hint="~0.7 GB",
-        description="Ultra-lightweight instruct LLM that runs cleanly on CPU-only systems.",
+        size_hint="~1.2 GB",
+        description="Modern Qwen3 micro LLM with thinking/non-thinking modes for CPU-only use.",
     ),
     CatalogModel(
-        key="qwen2.5-1.5b",
-        repo_id="Qwen/Qwen2.5-1.5B-Instruct",
+        key="qwen3-1.7b",
+        repo_id="Qwen/Qwen3-1.7B",
         task="text-generation",
         vram_tier="tiny/cpu",
-        size_hint="~3.1 GB",
-        description="Compact general-purpose offline assistant for CPU or low-VRAM GPUs.",
+        size_hint="~3.5 GB",
+        description="Compact Qwen3 instruct and reasoning assistant for CPU or low-VRAM GPUs.",
     ),
     CatalogModel(
-        key="qwen2.5-3b",
-        repo_id="Qwen/Qwen2.5-3B-Instruct",
+        key="smollm3-3b",
+        repo_id="HuggingFaceTB/SmolLM3-3B",
         task="text-generation",
         vram_tier="rtx-3060-12gb",
         size_hint="~6.2 GB",
-        description="Fast fp16 sweet-spot instruct LLM fitting comfortably in 12 GB VRAM.",
+        description="Hugging Face 3B dual-mode reasoning LLM (128k context, 6 languages).",
     ),
     CatalogModel(
-        key="qwen2.5-7b",
-        repo_id="Qwen/Qwen2.5-7B-Instruct",
+        key="phi4-mini",
+        repo_id="microsoft/Phi-4-mini-instruct",
         task="text-generation",
         vram_tier="rtx-3060-12gb",
-        size_hint="~15 GB",
-        description="High-capability 7B instruct model for 12 GB VRAM (4-bit/offload) or 16 GB+.",
+        size_hint="~7.7 GB",
+        description="Microsoft 3.8B dense reasoning and 128k-context instruct model (MIT).",
     ),
     CatalogModel(
-        key="flan-t5-base",
-        repo_id="google/flan-t5-base",
-        task="text2text-generation",
-        vram_tier="tiny/cpu",
-        size_hint="~1.0 GB",
-        description="Instruction-tuned encoder-decoder model for Q&A, rewriting, and extraction.",
+        key="qwen3-4b",
+        repo_id="Qwen/Qwen3-4B",
+        task="text-generation",
+        vram_tier="rtx-3060-12gb",
+        size_hint="~8.1 GB",
+        description="Sweet-spot 4B Qwen3 reasoning/instruct LLM fitting comfortably in 12 GB VRAM.",
     ),
     CatalogModel(
-        key="distilbart-cnn",
-        repo_id="sshleifer/distilbart-cnn-12-6",
-        task="summarization",
-        vram_tier="tiny/cpu",
-        size_hint="~1.2 GB",
-        description="Fast abstractive summarizer for long offline reference articles.",
+        key="qwen3-8b",
+        repo_id="Qwen/Qwen3-8B",
+        task="text-generation",
+        vram_tier="rtx-3060-12gb",
+        size_hint="~16 GB",
+        description="High-capability 8B Qwen3 LLM (4-bit/offload on 12 GB VRAM or 24 GB native).",
     ),
     CatalogModel(
-        key="roberta-qa",
-        repo_id="deepset/roberta-base-squad2",
-        task="question-answering",
-        vram_tier="tiny/cpu",
-        size_hint="~0.5 GB",
-        description="Extractive question-answering model over local knowledge snippets.",
+        key="ministral3-8b",
+        repo_id="mistralai/Ministral-3-8B-Instruct-2512",
+        task="text-generation",
+        vram_tier="rtx-3060-12gb",
+        size_hint="~16 GB",
+        description="Mistral 8B edge instruct model (Apache 2.0) for strong local reasoning.",
     ),
     CatalogModel(
-        key="bge-small-en",
-        repo_id="BAAI/bge-small-en-v1.5",
+        key="smolvlm2-2.2b",
+        repo_id="HuggingFaceTB/SmolVLM2-2.2B-Instruct",
+        task="image-text-to-text",
+        vram_tier="rtx-3060-12gb",
+        size_hint="~4.5 GB",
+        description="Compact vision-language model for offline image/diagram reading and OCR.",
+    ),
+    CatalogModel(
+        key="qwen3-vl-4b",
+        repo_id="Qwen/Qwen3-VL-4B-Instruct",
+        task="image-text-to-text",
+        vram_tier="rtx-3060-12gb",
+        size_hint="~8.9 GB",
+        description="Qwen3 4B vision-language model for OCR, technical diagrams, and visual Q&A.",
+    ),
+    CatalogModel(
+        key="qwen3-embed-0.6b",
+        repo_id="Qwen/Qwen3-Embedding-0.6B",
         task="feature-extraction",
         vram_tier="tiny/cpu",
-        size_hint="~0.13 GB",
-        description="Compact English text embedding model for offline semantic retrieval.",
+        size_hint="~1.2 GB",
+        description="Compact multilingual Qwen3 embedding model (32k context) for offline RAG.",
     ),
     CatalogModel(
-        key="whisper-small",
-        repo_id="openai/whisper-small",
+        key="bge-m3",
+        repo_id="BAAI/bge-m3",
+        task="feature-extraction",
+        vram_tier="tiny/cpu",
+        size_hint="~2.3 GB",
+        description="Multilingual (100+ languages, 8k context) retrieval embedding workhorse.",
+    ),
+    CatalogModel(
+        key="modernbert-embed",
+        repo_id="nomic-ai/modernbert-embed-base",
+        task="feature-extraction",
+        vram_tier="tiny/cpu",
+        size_hint="~0.6 GB",
+        description="Fast ModernBERT encoder embedding model (8k context) for CPU search.",
+    ),
+    CatalogModel(
+        key="whisper-v3-turbo",
+        repo_id="openai/whisper-large-v3-turbo",
         task="automatic-speech-recognition",
         vram_tier="rtx-3060-12gb",
-        size_hint="~1.0 GB",
-        description="Multilingual offline speech-to-text transcription (audio file input).",
+        size_hint="~1.6 GB",
+        description="Fast 809M Whisper v3 Turbo multilingual speech-to-text (99 languages).",
     ),
     CatalogModel(
-        key="opus-mt-en-es",
-        repo_id="Helsinki-NLP/opus-mt-en-es",
+        key="distil-whisper-v3.5",
+        repo_id="distil-whisper/distil-large-v3.5",
+        task="automatic-speech-recognition",
+        vram_tier="tiny/cpu",
+        size_hint="~1.5 GB",
+        description="High-accuracy distilled English Whisper v3.5 for rapid CPU/GPU transcription.",
+    ),
+    CatalogModel(
+        key="nllb-200-600m",
+        repo_id="facebook/nllb-200-distilled-600M",
         task="translation",
         vram_tier="tiny/cpu",
-        size_hint="~0.3 GB",
-        description="Lightweight offline English-to-Spanish neural machine translation.",
+        size_hint="~2.5 GB",
+        description="Offline neural machine translation across 200 languages in one model.",
     ),
     CatalogModel(
-        key="bart-large-mnli",
-        repo_id="facebook/bart-large-mnli",
+        key="modernbert-zeroshot",
+        repo_id="MoritzLaurer/ModernBERT-large-zeroshot-v2.0",
         task="zero-shot-classification",
-        vram_tier="rtx-3060-12gb",
+        vram_tier="tiny/cpu",
         size_hint="~1.6 GB",
-        description="Zero-shot topic and triage classifier using arbitrary candidate labels.",
+        description="ModernBERT-large zero-shot classifier (8k context) for offline triage.",
     ),
     CatalogModel(
-        key="blip-caption",
-        repo_id="Salesforce/blip-image-captioning-base",
-        task="image-to-text",
-        vram_tier="rtx-3060-12gb",
-        size_hint="~1.0 GB",
-        description="Offline image captioning model taking a local image file path.",
+        key="deberta-v3-qa",
+        repo_id="deepset/deberta-v3-base-squad2",
+        task="question-answering",
+        vram_tier="tiny/cpu",
+        size_hint="~0.7 GB",
+        description="Modern DeBERTa-v3 extractive question-answering over offline excerpts.",
     ),
 )
 
@@ -199,12 +240,90 @@ def get_catalog_entry(identifier: str) -> CatalogModel | None:
     return None
 
 
+def resolve_model_repo_id(repo_or_key: str) -> tuple[str, str | None]:
+    """Resolve a catalog key, Hugging Face URL, or raw `org/repo` into `(repo_id, catalog_task)`."""
+    cleaned = repo_or_key.strip()
+    if not cleaned:
+        raise ValueError("repo_id cannot be empty.")
+
+    entry = get_catalog_entry(cleaned)
+    if entry is not None:
+        return (entry.repo_id, entry.task)
+
+    for prefix in (
+        "https://huggingface.co/",
+        "http://huggingface.co/",
+        "huggingface.co/",
+    ):
+        if cleaned.lower().startswith(prefix):
+            tail = cleaned[len(prefix) :].split("?", 1)[0].split("#", 1)[0].strip("/")
+            parts = [p for p in tail.split("/") if p]
+            if len(parts) >= 2:
+                return (f"{parts[0]}/{parts[1]}", None)
+            if len(parts) == 1:
+                return (parts[0], None)
+            raise ValueError(f"Could not extract Hugging Face repo_id from URL: {repo_or_key!r}")
+
+    return (cleaned, None)
+
+
+def search_hub_models(
+    config: StorageConfig,
+    query: str,
+    *,
+    task: str | None = None,
+    limit: int = 10,
+    token: str | None = None,
+    transformers_only: bool = True,
+) -> list[dict[str, Any]]:
+    """Search Hugging Face Hub online for any downloadable model matching `query`."""
+    cleaned = query.strip()
+    if not cleaned:
+        raise ValueError("Search query cannot be empty.")
+    if limit <= 0:
+        return []
+
+    apply_environment(config, offline=False)
+
+    from huggingface_hub import HfApi  # type: ignore[import-not-found]
+
+    api = HfApi(token=token)
+    kwargs: dict[str, Any] = {
+        "search": cleaned,
+        "sort": "downloads",
+        "direction": -1,
+        "limit": limit,
+    }
+    filters: list[str] = []
+    if transformers_only:
+        filters.append("transformers")
+    if task and task != "auto":
+        filters.append(task)
+    if filters:
+        kwargs["filter"] = filters if len(filters) > 1 else filters[0]
+
+    results: list[dict[str, Any]] = []
+    for info in api.list_models(**kwargs):
+        results.append(
+            {
+                "repo_id": str(getattr(info, "id", "")),
+                "task": str(getattr(info, "pipeline_tag", None) or "unknown"),
+                "downloads": int(getattr(info, "downloads", 0) or 0),
+                "likes": int(getattr(info, "likes", 0) or 0),
+                "gated": bool(getattr(info, "gated", False)),
+            }
+        )
+    return results
+
+
 def _is_nli_config(cfg: dict[str, Any]) -> bool:
     id2label = cfg.get("id2label")
     if not isinstance(id2label, dict):
         return False
     labels = {str(v).strip().lower() for v in id2label.values()}
-    return "entailment" in labels and "contradiction" in labels
+    return "entailment" in labels and (
+        "contradiction" in labels or "not_entailment" in labels
+    )
 
 
 def detect_task_from_config(model_dir: Path) -> tuple[str, list[str]]:
@@ -244,7 +363,28 @@ def detect_task_from_config(model_dir: Path) -> tuple[str, list[str]]:
     ):
         return ("automatic-speech-recognition", architectures)
 
-    # 2. Image-to-text / vision captioning
+    # 2. Modern multimodal vision-language models (image-text-to-text)
+    vlm_model_types = {
+        "qwen3_vl",
+        "qwen2_5_vl",
+        "qwen2_vl",
+        "smolvlm",
+        "gemma3",
+        "qwen3_5",
+        "llava",
+        "llava_next",
+        "idefics3",
+        "internvl",
+        "paligemma",
+    }
+    if (
+        model_type in vlm_model_types
+        or "ForImageTextToText" in arch_joined
+        or "VLForConditionalGeneration" in arch_joined
+    ):
+        return ("image-text-to-text", architectures)
+
+    # 2b. Classic image-to-text / vision captioning
     vision_model_types = {"blip", "blip-2", "vision-encoder-decoder", "git", "pix2struct"}
     if (
         model_type in vision_model_types
@@ -289,6 +429,7 @@ def detect_task_from_config(model_dir: Path) -> tuple[str, list[str]]:
     # 7. Encoder-only / embedding models
     encoder_model_types = {
         "bert",
+        "modernbert",
         "roberta",
         "mpnet",
         "distilbert",
@@ -325,9 +466,7 @@ def download_model(
     notes: str = "",
 ) -> ModelRecord:
     """Download a Hugging Face model repository onto F: and record it in the Registry."""
-    cleaned_repo = repo_id.strip()
-    if not cleaned_repo:
-        raise ValueError("repo_id cannot be empty.")
+    cleaned_repo, catalog_task = resolve_model_repo_id(repo_id)
     if task not in SUPPORTED_TASKS:
         raise ValueError(
             f"Unsupported task {task!r}. Expected one of: {', '.join(SUPPORTED_TASKS)}."
@@ -360,7 +499,7 @@ def download_model(
     snapshot_download(**download_kwargs)
 
     detected_task, architectures = detect_task_from_config(target_dir)
-    resolved_task = detected_task if task == "auto" else task
+    resolved_task = (catalog_task or detected_task) if task == "auto" else task
     size_bytes = directory_size_bytes(target_dir)
 
     record = ModelRecord(
@@ -526,6 +665,7 @@ def run_model_offline(
     context: str | None = None,
     contexts: list[dict[str, str]] | None = None,
     candidate_labels: list[str] | None = None,
+    image: str | Path | None = None,
     max_new_tokens: int = 256,
     temperature: float = 0.2,
     device: str = "auto",
@@ -569,6 +709,12 @@ def run_model_offline(
             )
     elif task in _MEDIA_PATH_TASKS:
         media_path = _validate_local_media_input(prompt, task)
+    elif task == "image-text-to-text":
+        if image is None or not str(image).strip():
+            raise ValueError(
+                "image-text-to-text requires a local 'image' file path alongside 'prompt'."
+            )
+        media_path = _validate_local_media_input(str(image), task)
 
     effective_prompt = prompt
     if task in {"text-generation", "text2text-generation"}:
@@ -717,9 +863,38 @@ def run_model_offline(
         raw = pipe(str(media_path))
         first = raw[0] if isinstance(raw, list) and raw else raw
         if isinstance(first, dict):
-            result["output"] = str(first.get("generated_text", "")).strip()
+            output_text = str(first.get("generated_text", "")).strip()
         else:
-            result["output"] = str(first).strip()
+            output_text = str(first).strip()
+        result["output"] = output_text
+        result["raw"] = raw
+        return result
+
+    if task == "image-text-to-text":
+        assert media_path is not None
+        messages = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "image", "path": str(media_path)},
+                    {"type": "text", "text": effective_prompt},
+                ],
+            }
+        ]
+        raw = pipe(text=messages, max_new_tokens=max_new_tokens, return_full_text=False)
+        first = raw[0] if isinstance(raw, list) and raw else raw
+        if isinstance(first, dict):
+            generated = first.get("generated_text", "")
+            if isinstance(generated, list) and generated:
+                last = generated[-1]
+                output_text = (
+                    str(last.get("content", "")) if isinstance(last, dict) else str(last)
+                )
+            else:
+                output_text = str(generated)
+        else:
+            output_text = str(first)
+        result["output"] = output_text.strip()
         result["raw"] = raw
         return result
 

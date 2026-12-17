@@ -75,11 +75,34 @@ def test_doctor_command(isolated_cli: StorageConfig, monkeypatch: pytest.MonkeyP
 def test_models_and_knowledge_catalogs(isolated_cli: StorageConfig) -> None:
     res_m = runner.invoke(cli.app, ["models", "catalog"])
     assert res_m.exit_code == 0
-    assert "Qwen/Qwen2.5-3B-Instruct" in res_m.stdout
+    assert "Qwen/Qwen3-4B" in res_m.stdout
 
     res_k = runner.invoke(cli.app, ["knowledge", "catalog"])
     assert res_k.exit_code == 0
     assert "wikipedia-simple" in res_k.stdout
+
+
+def test_models_search_cli(
+    isolated_cli: StorageConfig,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        cli,
+        "search_hub_models",
+        lambda config, query, **kwargs: [
+            {
+                "repo_id": "Qwen/Qwen3-4B",
+                "task": "text-generation",
+                "downloads": 500000,
+                "likes": 800,
+                "gated": False,
+            }
+        ],
+    )
+    res = runner.invoke(cli.app, ["models", "search", "qwen3", "--limit", "5"])
+    assert res.exit_code == 0
+    assert "Qwen/Qwen3-4B" in res.stdout
+    assert "open" in res.stdout
 
 
 def test_knowledge_ingest_search_read_and_remove(

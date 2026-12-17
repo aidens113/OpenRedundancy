@@ -16,11 +16,13 @@ inference, chat, full-text search, and grounded Q&A **100% offline**.
   immediately with `StorageLocationError`.
 - **Hard offline lock**: All offline inference and search commands lock `HF_HUB_OFFLINE=1`,
   `TRANSFORMERS_OFFLINE=1`, `HF_DATASETS_OFFLINE=1`, and pass `local_files_only=True`.
-- **Multi-type Hugging Face models**: Supports causal LLMs (`text-generation`), seq2seq
+- **Multi-type Hugging Face models**: Supports **any** Hugging Face repository (`org/model`,
+  full `huggingface.co` URL, or catalog short key) across causal LLMs (`text-generation`),
+  vision-language models (`image-text-to-text`, `image-to-text`), seq2seq
   (`text2text-generation`, `summarization`, `translation`), extractive QA
   (`question-answering`), embeddings (`feature-extraction`), speech-to-text
-  (`automatic-speech-recognition`), classification (`text-classification`,
-  `zero-shot-classification`), and vision (`image-to-text`).
+  (`automatic-speech-recognition`), and classification (`text-classification`,
+  `zero-shot-classification`).
 - **Offline knowledge & RAG**: Streams MediaWiki `.xml` / `.xml.bz2` Wikipedia dumps, local
   Markdown/TXT/HTML/JSONL/CSV libraries, downloaded archives, or HF datasets into portable
   SQLite FTS5 full-text indexes that can be searched standalone or fed into local models via
@@ -47,14 +49,16 @@ Verify your environment and `F:` drive configuration:
 ### Online Downloads (require internet, install strictly to `F:`)
 
 ```powershell
-# Browse curated starter models & knowledge sources
+# Browse curated modern models or search all of Hugging Face Hub live
 openredundancy models catalog
+openredundancy models search "qwen3" --task text-generation
 openredundancy knowledge catalog
 
-# Download Hugging Face models of any supported task type
-openredundancy models download Qwen/Qwen2.5-3B-Instruct --task text-generation
-openredundancy models download openai/whisper-small --task automatic-speech-recognition
-openredundancy models download BAAI/bge-small-en-v1.5 --task feature-extraction
+# Download ANY Hugging Face model (by repo ID, full HF URL, or short catalog key)
+openredundancy models download qwen3-4b
+openredundancy models download Qwen/Qwen3-VL-4B-Instruct
+openredundancy models download https://huggingface.co/openai/whisper-large-v3-turbo
+openredundancy models download BAAI/bge-m3 --task feature-extraction
 
 # Download & index Simple English Wikipedia (~250 MB compressed) or full English Wikipedia
 openredundancy knowledge download-wikipedia --edition simple
@@ -78,14 +82,15 @@ openredundancy knowledge list
 openredundancy knowledge search "water purification boiling"
 openredundancy knowledge read simplewiki "Water purification"
 
-# Run any local Hugging Face model strictly offline
-openredundancy models run qwen2.5-3b-instruct --prompt "How do I purify water without power?"
+# Run any local Hugging Face model strictly offline (text, vision, audio, embeddings, etc.)
+openredundancy models run qwen--qwen3-4b --prompt "How do I purify water without power?"
+openredundancy models run qwen--qwen3-vl-4b-instruct --image F:\diagram.png --prompt "Explain this circuit"
 
 # Grounded offline Q&A (searches local knowledge bases -> passes context to local model)
-openredundancy ask qwen2.5-3b-instruct "How do I purify water without power?" --kb simplewiki
+openredundancy ask qwen--qwen3-4b "How do I purify water without power?" --kb wikipedia-simple
 
 # Interactive offline chat (with optional live local knowledge retrieval)
-openredundancy models chat qwen2.5-3b-instruct --kb simplewiki
+openredundancy models chat qwen--qwen3-4b --kb wikipedia-simple
 ```
 
 ## Validation & Tests
