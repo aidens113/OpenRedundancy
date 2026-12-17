@@ -1,0 +1,107 @@
+{
+  "env": {
+    "CLAUDE_CODE_SUBAGENT_MODEL": "sonnet",
+    "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "2",
+    "OPENREDUNDANCY_HOME": "F:\\openmodels\\OpenRedundancy\\data",
+    "HF_HOME": "F:\\openmodels\\OpenRedundancy\\data\\cache\\huggingface",
+    "HF_HUB_CACHE": "F:\\openmodels\\OpenRedundancy\\data\\cache\\huggingface\\hub",
+    "HF_DATASETS_CACHE": "F:\\openmodels\\OpenRedundancy\\data\\cache\\huggingface\\datasets",
+    "PIP_CACHE_DIR": "F:\\openmodels\\OpenRedundancy\\data\\cache\\pip",
+    "TORCH_HOME": "F:\\openmodels\\OpenRedundancy\\data\\cache\\torch"
+  },
+  "permissions": {
+    "allow": [
+      "Bash(.venv/Scripts/python.exe -m pytest *)",
+      "Bash(.venv/Scripts/python.exe -m ruff *)",
+      "Bash(node tools/merit/working-docs-audit.mjs *)",
+      "Bash(node tools/merit/branch.mjs status *)",
+      "Bash(git status *)",
+      "Bash(git diff *)",
+      "Bash(git log *)"
+    ]
+  },
+  "modelSettings": {
+    "claude-sonnet-5-5": {
+      "effortLevel": "medium"
+    }
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \".claude/hooks/git-guard.mjs\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \".claude/hooks/agent-guard.mjs\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \".claude/hooks/report-guard.mjs\"",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "node \".claude/hooks/usage-ledger.mjs\"",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "startup|clear|compact|resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \".claude/hooks/session-context.mjs\"",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "node \".claude/hooks/git-checkpoint.mjs\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \".claude/hooks/git-checkpoint.mjs\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "InstructionsLoaded": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \".claude/hooks/instruction-metrics.mjs\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
