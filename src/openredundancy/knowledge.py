@@ -734,6 +734,9 @@ def _parse_content_length(headers: Any) -> int | None:
         return None
 
 
+DEFAULT_USER_AGENT = "OpenRedundancy/0.1.0 (https://github.com/aidens113/OpenRedundancy)"
+
+
 def download_file(
     url: str,
     dest: Path | str,
@@ -741,6 +744,7 @@ def download_file(
     resume: bool = True,
     timeout: int = 30,
     progress_cb: ProgressCallback | None = None,
+    user_agent: str = DEFAULT_USER_AGENT,
 ) -> tuple[Path, str]:
     """Stream-download `url` to `dest` via a `.part` staging file with optional Range resume.
 
@@ -758,45 +762,53 @@ def download_file(
     if resume and part_path.exists():
         existing_size = part_path.stat().st_size
 
-    headers: dict[str, str] = {}
+    base_headers: dict[str, str] = {"User-Agent": user_agent}
+    headers: dict[str, str] = dict(base_headers)
     if existing_size > 0:
         headers["Range"] = f"bytes={existing_size}-"
 
     def _stream_into_part(request_headers: dict[str, str], offset: int) -> tuple[bool, str | None]:
-        with requests.get(url, stream=True, headers=request_headers, timeout=timeout) as response:
-            if response.status_code == 416 and offset > 0:
-                return (False, None)
-            response.raise_for_status()
+        try:
+            with requests.get(
+                url, stream=True, headers=request_headers, timeout=timeout
+            ) as response:
+                if response.status_code == 416 and offset > 0:
+                    return (False, None)
+                response.raise_for_status()
 
-            appending = response.status_code == 206 and offset > 0
-            content_len = _parse_content_length(response.headers)
-            downloaded = offset if appending else 0
-            total_bytes = (
-                (offset + content_len)
-                if (appending and content_len is not None)
-                else content_len
-            )
+                appending = response.status_code == 206 and offset > 0
+                content_len = _parse_content_length(response.headers)
+                downloaded = offset if appending else 0
+                total_bytes = (
+                    (offset + content_len)
+                    if (appending and content_len is not None)
+                    else content_len
+                )
+                if progress_cb is not None:
+                    progress_cb(downloaded, total_bytes)
 
-            mode = "ab" if appending else "wb"
-            hasher = None if appending else hashlib.sha256()
+                mode = "ab" if appending else "wb"
+                hasher = None if appending else hashlib.sha256()
 
-            with part_path.open(mode) as out_fh:
-                for chunk in response.iter_content(chunk_size=256 * 1024):
-                    if not chunk:
-                        continue
-                    out_fh.write(chunk)
-                    if hasher is not None:
-                        hasher.update(chunk)
-                    downloaded += len(chunk)
-                    if progress_cb is not None:
-                        progress_cb(downloaded, total_bytes)
+                with part_path.open(mode) as out_fh:
+                    for chunk in response.iter_content(chunk_size=256 * 1024):
+                        if not chunk:
+                            continue
+                        out_fh.write(chunk)
+                        if hasher is not None:
+                            hasher.update(chunk)
+                        downloaded += len(chunk)
+                        if progress_cb is not None:
+                            progress_cb(downloaded, total_bytes)
 
-            return (True, hasher.hexdigest() if hasher is not None else None)
+                return (True, hasher.hexdigest() if hasher is not None else None)
+        except requests.RequestException as exc:
+            raise KnowledgeError(f"Download failed for {url}: {exc}") from exc
 
     completed, sha256_hex = _stream_into_part(headers, existing_size)
     if not completed:
         # Stale .part offset (HTTP 416): restart cleanly from byte 0.
-        completed, sha256_hex = _stream_into_part({}, 0)
+        completed, sha256_hex = _stream_into_part(dict(base_headers), 0)
 
     if sha256_hex is None:
         sha256_hex = _sha256_file(part_path)

@@ -540,7 +540,8 @@ def test_download_file_fresh_resume_and_416_recovery(
 
     def fake_get_fresh(url: str, *, stream: bool, headers: dict[str, str], timeout: int):
         assert stream is True
-        assert headers == {}
+        assert "Range" not in headers
+        assert headers.get("User-Agent", "").startswith("OpenRedundancy/")
         return FakeResponse(payload, status_code=200, chunk_size=10)
 
     monkeypatch.setattr(knowledge.requests, "get", fake_get_fresh)
@@ -572,7 +573,9 @@ def test_download_file_fresh_resume_and_416_recovery(
     assert out_path2 == resumed_dest
     assert resumed_dest.read_bytes() == payload
     assert sha2 == expected_sha
-    assert seen_headers == [{"Range": "bytes=15-"}]
+    assert len(seen_headers) == 1
+    assert seen_headers[0]["Range"] == "bytes=15-"
+    assert seen_headers[0]["User-Agent"].startswith("OpenRedundancy/")
 
     # HTTP 416 stale .part recovery.
     stale_dest = tmp_path / "stale.bin"
@@ -582,8 +585,10 @@ def test_download_file_fresh_resume_and_416_recovery(
     def fake_get_416(url: str, *, stream: bool, headers: dict[str, str], timeout: int):
         nonlocal calls
         calls += 1
+        assert headers.get("User-Agent", "").startswith("OpenRedundancy/")
         if calls == 1:
             return FakeResponse(b"", status_code=416)
+        assert "Range" not in headers
         return FakeResponse(payload, status_code=200, chunk_size=20)
 
     monkeypatch.setattr(knowledge.requests, "get", fake_get_416)
@@ -757,3 +762,50 @@ def test_build_fts_index_cleans_up_temp_file_on_error(tmp_path: Path) -> None:
 
     assert not target.exists()
     assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_download_file_sends_user_agent_and_wraps_http_errors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import requests as req_lib
+
+    from openredundancy.knowledge import DEFAULT_USER_AGENT
+
+    seen_headers: list[dict[str, str]] = []
+
+    class _FakeResp:
+        def __init__(self, status_code: int, payload: bytes) -> None:
+            self.status_code = status_code
+            self._payload = payload
+            self.headers = {"Content-Length": str(len(payload))}
+
+        def __enter__(self) -> _FakeResp:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def raise_for_status(self) -> None:
+            if self.status_code >= 400:
+                raise req_lib.HTTPError(f"{self.status_code} Forbidden")
+
+        def iter_content(self, chunk_size: int = 1024):
+            yield self._payload
+
+    def _fake_get_ok(url: str, *, stream: bool, headers: dict[str, str], timeout: int):
+        seen_headers.append(dict(headers))
+        return _FakeResp(200, b"wikimedia-ok")
+
+    monkeypatch.setattr("openredundancy.knowledge.requests.get", _fake_get_ok)
+    dest = tmp_path / "dump.xml.bz2"
+    path, _ = download_file("https://dumps.wikimedia.org/enwiki/latest/test.xml.bz2", dest)
+    assert path.read_bytes() == b"wikimedia-ok"
+    assert seen_headers[0]["User-Agent"] == DEFAULT_USER_AGENT
+
+    def _fake_get_403(url: str, *, stream: bool, headers: dict[str, str], timeout: int):
+        return _FakeResp(403, b"")
+
+    monkeypatch.setattr("openredundancy.knowledge.requests.get", _fake_get_403)
+    with pytest.raises(KnowledgeError, match="403 Forbidden"):
+        download_file("https://dumps.wikimedia.org/enwiki/latest/forbidden.xml.bz2", tmp_path / "x")
