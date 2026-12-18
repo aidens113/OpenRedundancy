@@ -54,11 +54,13 @@ class OfflineWizard:
         system_prompt: str = DEFAULT_SYSTEM_PROMPT,
         gpu_layers: str = "auto",
         ctx_size: int = 4096,
-        max_new_tokens: int = 512,
+        cpu_moe: bool | None = None,
+        max_new_tokens: int | None = None,
         temperature: float = 0.2,
         top_k: int = 3,
         device: str = "auto",
-        show_thinking: bool = False,
+        show_thinking: bool = True,
+        enable_thinking: bool = True,
     ) -> None:
         self.config = config
         self.registry = registry
@@ -66,11 +68,14 @@ class OfflineWizard:
         self.system_prompt = system_prompt
         self.gpu_layers = gpu_layers
         self.ctx_size = ctx_size
-        self.max_new_tokens = max_new_tokens
+        self.cpu_moe: bool | None = cpu_moe
+        has_cap = max_new_tokens is not None and int(max_new_tokens) > 0
+        self.max_new_tokens = int(max_new_tokens) if has_cap else None
         self.temperature = temperature
         self.top_k = top_k
         self.device = device
         self.show_thinking = show_thinking
+        self.enable_thinking = enable_thinking
 
         self.session: ModelSession | None = None
         self.active_kb: str | None = None
@@ -115,6 +120,7 @@ class OfflineWizard:
                 gguf_file=gguf_file,
                 gpu_layers=use_ngl,
                 ctx_size=use_ctx,
+                cpu_moe=self.cpu_moe,
                 device=self.device,
             )
             with self.console.status(
@@ -138,6 +144,8 @@ class OfflineWizard:
         info = sess.info
         extra = (
             f"quant={info['quant']}, ngl={info['gpu_layers']}, ctx={info['ctx_size']}"
+            + (", cpu_moe=on" if info.get("cpu_moe") else "")
+            + (", fa=on" if info.get("flash_attn") else "")
             if info.get("backend") == "llama.cpp"
             else f"task={info.get('task')}, device={info.get('device')}"
         )
@@ -265,7 +273,10 @@ class OfflineWizard:
             ("/status", "Show loaded model, backend, KB, history turns, and settings"),
             ("/clear", "Clear conversation history (keeps the model loaded in memory)"),
             ("/system [prompt]", "Show or update the system prompt"),
-            ("/set <key> <val>", "Live-update: tokens, temp, top-k, thinking (on|off), ctx, ngl"),
+            (
+                "/set <key> <val>",
+                "Live-update: tokens (0=unlimited), temp, top-k, thinking, reasoning, cpu-moe",
+            ),
             ("/help", "Show this command list"),
             ("/exit or /quit", "Unload model cleanly and exit"),
         ]
@@ -289,10 +300,12 @@ class OfflineWizard:
             table.add_row("Loaded model", "[yellow]None (use /load)[/yellow]")
         table.add_row("Active KB (RAG)", self.active_kb or "off")
         table.add_row("History turns", str(len(self.history) // 2))
+        tok_label = str(self.max_new_tokens) if self.max_new_tokens is not None else "unlimited"
         table.add_row(
             "Generation",
-            f"max_tokens={self.max_new_tokens}, temp={self.temperature}, "
-            f"top_k={self.top_k}, show_thinking={self.show_thinking}",
+            f"max_tokens={tok_label}, temp={self.temperature}, top_k={self.top_k}, "
+            f"show_thinking={self.show_thinking}, reasoning={self.enable_thinking}, "
+            f"cpu_moe={'auto' if self.cpu_moe is None else self.cpu_moe}",
         )
         self.console.print(table)
 
@@ -334,14 +347,18 @@ class OfflineWizard:
     def _handle_set_command(self, args: list[str]) -> None:
         if len(args) < 2:
             self.console.print(
-                "Usage: [bold]/set tokens|temp|top-k|thinking|ctx|ngl <value>[/bold]"
+                "Usage: [bold]/set tokens|temp|top-k|thinking|reasoning|cpu-moe|ctx|ngl <v>[/bold]"
             )
             return
         key, val = args[0].lower(), args[1]
         try:
             if key in {"tokens", "max-tokens", "max_tokens"}:
-                self.max_new_tokens = max(1, int(val))
-                self.console.print(f"max_new_tokens = {self.max_new_tokens}")
+                if val.lower() in {"0", "off", "none", "unlimited", "inf"}:
+                    self.max_new_tokens = None
+                    self.console.print("max_new_tokens = unlimited")
+                else:
+                    self.max_new_tokens = max(1, int(val))
+                    self.console.print(f"max_new_tokens = {self.max_new_tokens}")
             elif key in {"temp", "temperature"}:
                 self.temperature = max(0.0, float(val))
                 self.console.print(f"temperature = {self.temperature}")
@@ -351,6 +368,14 @@ class OfflineWizard:
             elif key in {"thinking", "show-thinking"}:
                 self.show_thinking = val.lower() in {"1", "true", "on", "yes"}
                 self.console.print(f"show_thinking = {self.show_thinking}")
+            elif key in {"reasoning", "enable-thinking", "think"}:
+                self.enable_thinking = val.lower() in {"1", "true", "on", "yes"}
+                self.console.print(f"reasoning (enable_thinking) = {self.enable_thinking}")
+            elif key in {"cpu-moe", "cpu_moe", "cmoe"}:
+                self.cpu_moe = val.lower() in {"1", "true", "on", "yes"}
+                self.console.print(
+                    f"cpu_moe = {self.cpu_moe} (takes effect on next /load)"
+                )
             elif key in {"ctx", "ctx-size"}:
                 self.ctx_size = max(256, int(val))
                 self.console.print(
@@ -518,7 +543,7 @@ class OfflineWizard:
         def _on_thinking(piece: str) -> None:
             if self.show_thinking:
                 if not state["thinking_started"]:
-                    sys.stdout.write("\n[Thinking] ")
+                    sys.stdout.write("\n\x1b[2m[Thinking]\n")
                     state["thinking_started"] = True
                 sys.stdout.write(piece)
                 sys.stdout.flush()
@@ -533,7 +558,7 @@ class OfflineWizard:
             if not state["started_content"]:
                 if state["thinking_started"]:
                     if self.show_thinking:
-                        sys.stdout.write("\n[/Thinking]\n\n")
+                        sys.stdout.write("\n[/Thinking]\x1b[0m\n\n")
                     else:
                         sys.stdout.write("\r" + " " * 20 + "\r")
                 state["started_content"] = True
@@ -548,15 +573,21 @@ class OfflineWizard:
                 on_token=_on_token,
                 on_thinking=_on_thinking,
                 show_thinking=self.show_thinking,
+                enable_thinking=self.enable_thinking,
             )
         except (SessionError, GgufError) as exc:
+            if state["thinking_started"] and self.show_thinking and not state["started_content"]:
+                sys.stdout.write("\x1b[0m")
             sys.stdout.write("\n")
             sys.stdout.flush()
             self.console.print(f"[bold red]Generation error:[/bold red] {rich_escape(str(exc))}")
             return
 
-        if not state["started_content"] and state["thinking_started"] and not self.show_thinking:
-            sys.stdout.write("\r" + " " * 20 + "\r")
+        if not state["started_content"] and state["thinking_started"]:
+            if self.show_thinking:
+                sys.stdout.write("\n[/Thinking]\x1b[0m")
+            else:
+                sys.stdout.write("\r" + " " * 20 + "\r")
         sys.stdout.write("\n")
         sys.stdout.flush()
 

@@ -29,6 +29,7 @@ from openredundancy.gguf import (
     find_llama_server_binary,
     is_gguf_model_dir,
     select_gguf_file,
+    should_auto_cpu_moe,
 )
 from openredundancy.models import ModelNotFoundError, ModelOfflineError, detect_task_from_config
 from openredundancy.registry import ModelRecord, Registry
@@ -236,11 +237,12 @@ class ModelSession(ABC):
         self,
         messages: list[dict[str, str]],
         *,
-        max_new_tokens: int = 512,
+        max_new_tokens: int | None = None,
         temperature: float = 0.2,
         on_token: TokenCallback | None = None,
         on_thinking: ThinkingCallback | None = None,
-        show_thinking: bool = False,
+        show_thinking: bool = True,
+        enable_thinking: bool = True,
     ) -> ChatResult:
         """Generate a reply from the already-loaded model, streaming tokens and returning TPS."""
 
@@ -274,6 +276,10 @@ class GgufServerSession(ModelSession):
         gguf_file: str | None = None,
         gpu_layers: str = "auto",
         ctx_size: int = 4096,
+        cpu_moe: bool | None = None,
+        flash_attn: bool = True,
+        kv_quant: str | None = "q8_0",
+        cache_reuse: int = 256,
         binary_override: Path | None = None,
         startup_timeout: float = 600.0,
     ) -> None:
@@ -281,6 +287,11 @@ class GgufServerSession(ModelSession):
         self.gguf_selector = gguf_file
         self.gpu_layers = _resolve_gpu_layers(gpu_layers)
         self.ctx_size = int(ctx_size)
+        self.cpu_moe_override: bool | None = cpu_moe
+        self.cpu_moe: bool = bool(cpu_moe) if cpu_moe is not None else False
+        self.flash_attn = bool(flash_attn)
+        self.kv_quant = kv_quant
+        self.cache_reuse = int(cache_reuse)
         self.binary_override = binary_override
         self.startup_timeout = float(startup_timeout)
 
@@ -315,6 +326,9 @@ class GgufServerSession(ModelSession):
             "quant": self._quant_hint,
             "gpu_layers": self.gpu_layers,
             "ctx_size": self.ctx_size,
+            "cpu_moe": self.cpu_moe,
+            "flash_attn": self.flash_attn,
+            "kv_quant": self.kv_quant,
             "pid": self._proc.pid if self._proc and self._proc.poll() is None else None,
             "endpoint": f"127.0.0.1:{self._port}" if self._port else None,
             "binary": str(self._binary_path) if self._binary_path else None,
@@ -351,68 +365,104 @@ class GgufServerSession(ModelSession):
                 selected.entry_path, allow_non_f_drive=self.config.allow_non_f_drive
             )
 
-            binary = self.binary_override or find_llama_server_binary(self.config)
+            prefer_cpu = self.gpu_layers == "0"
+            binary = self.binary_override or find_llama_server_binary(
+                self.config, prefer_cpu=prefer_cpu
+            )
             if binary is None or not binary.is_file():
                 raise GgufRuntimeNotFoundError(
                     "No local llama-server executable found for persistent GGUF sessions. "
                     "Install prebuilt binaries onto F: with:\n"
-                    "  openredundancy runtime install-llama-cpp --backend cuda\n"
-                    "(or --backend vulkan / --backend cpu), or build llama-server in ..\\llama.cpp."
+                    "  openredundancy runtime install-llama-cpp --backend all\n"
+                    "(or --backend cuda / vulkan / cpu), or build llama-server in ..\\llama.cpp."
                 )
 
-            self._binary_path = binary
             self._selected_name = selected.name
             self._quant_hint = selected.quant_hint
             self._available_ggufs = [e.name for e in entries]
-            self._port = _pick_free_loopback_port()
-
-            cmd: list[str] = [
-                str(binary),
-                "--host",
-                "127.0.0.1",
-                "--port",
-                str(self._port),
-                "-m",
-                str(gguf_path),
-                "-c",
-                str(self.ctx_size),
-                "-ngl",
-                self.gpu_layers,
-                "--no-webui",
-            ]
-            if selected.mmproj_path is not None:
-                cmd.extend(["--mmproj", str(selected.mmproj_path)])
-
-            fd, log_name = tempfile.mkstemp(
-                prefix="ored-llama-server-",
-                suffix=".log",
-                dir=str(self.config.tmp_dir),
+            self.cpu_moe = (
+                self.cpu_moe_override
+                if self.cpu_moe_override is not None
+                else should_auto_cpu_moe(self.record, selected)
             )
-            self._log_path = Path(log_name)
-            self._log_fh = os.fdopen(fd, "w", encoding="utf-8", errors="replace")
 
-            popen_kwargs: dict[str, Any] = {
-                "stdin": subprocess.DEVNULL,
-                "stdout": self._log_fh,
-                "stderr": subprocess.STDOUT,
-            }
-            if sys.platform == "win32":
-                popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+            attempts: list[tuple[Path, str]] = [(binary, self.gpu_layers)]
+            if self.binary_override is None and self.gpu_layers != "0":
+                cpu_fallback = find_llama_server_binary(self.config, backend="cpu")
+                if cpu_fallback is not None and cpu_fallback != binary:
+                    attempts.append((cpu_fallback, "0"))
 
-            if on_status:
-                on_status(
-                    f"Starting llama-server ({selected.quant_hint}) on 127.0.0.1:{self._port}..."
+            last_error: BaseException | None = None
+            for attempt_idx, (attempt_bin, attempt_ngl) in enumerate(attempts):
+                self._binary_path = attempt_bin
+                self.gpu_layers = attempt_ngl
+                self._port = _pick_free_loopback_port()
+
+                cmd: list[str] = [
+                    str(attempt_bin),
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    str(self._port),
+                    "-m",
+                    str(gguf_path),
+                    "-c",
+                    str(self.ctx_size),
+                    "-ngl",
+                    attempt_ngl,
+                    "--no-webui",
+                ]
+                if self.flash_attn:
+                    cmd.extend(["-fa", "on"])
+                    if self.kv_quant:
+                        cmd.extend(["-ctk", self.kv_quant, "-ctv", self.kv_quant])
+                if self.cpu_moe and attempt_ngl != "0":
+                    cmd.append("--cpu-moe")
+                if self.cache_reuse > 0:
+                    cmd.extend(["--cache-reuse", str(self.cache_reuse)])
+                if selected.mmproj_path is not None:
+                    cmd.extend(["--mmproj", str(selected.mmproj_path)])
+
+                fd, log_name = tempfile.mkstemp(
+                    prefix="ored-llama-server-",
+                    suffix=".log",
+                    dir=str(self.config.tmp_dir),
                 )
+                self._log_path = Path(log_name)
+                self._log_fh = os.fdopen(fd, "w", encoding="utf-8", errors="replace")
 
-            try:
-                self._proc = subprocess.Popen(cmd, **popen_kwargs)
-                self._job_handle = _attach_windows_kill_on_close_job(self._proc.pid)
-                self._register_atexit()
-                self._wait_until_healthy(on_status=on_status)
-                self._loaded = True
-            except BaseException:
-                self._unload_unlocked()
-                raise
+                popen_kwargs: dict[str, Any] = {
+                    "stdin": subprocess.DEVNULL,
+                    "stdout": self._log_fh,
+                    "stderr": subprocess.STDOUT,
+                }
+                if sys.platform == "win32":
+                    popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+
+                if on_status:
+                    mode_note = " (CPU fallback)" if attempt_idx > 0 else ""
+                    on_status(
+                        f"Starting llama-server ({selected.quant_hint}){mode_note} "
+                        f"on 127.0.0.1:{self._port}..."
+                    )
+
+                try:
+                    self._proc = subprocess.Popen(cmd, **popen_kwargs)
+                    self._job_handle = _attach_windows_kill_on_close_job(self._proc.pid)
+                    self._register_atexit()
+                    self._wait_until_healthy(on_status=on_status)
+                    self._loaded = True
+                    return
+                except SessionError as exc:
+                    self._unload_unlocked()
+                    last_error = exc
+                    continue
+                except BaseException:
+                    self._unload_unlocked()
+                    raise
+
+            if last_error is not None:
+                raise last_error
 
     def _wait_until_healthy(self, *, on_status: StatusCallback | None = None) -> None:
         assert self._proc is not None
@@ -452,11 +502,12 @@ class GgufServerSession(ModelSession):
         self,
         messages: list[dict[str, str]],
         *,
-        max_new_tokens: int = 512,
+        max_new_tokens: int | None = None,
         temperature: float = 0.2,
         on_token: TokenCallback | None = None,
         on_thinking: ThinkingCallback | None = None,
-        show_thinking: bool = False,
+        show_thinking: bool = True,
+        enable_thinking: bool = True,
     ) -> ChatResult:
         if not self._loaded or self._proc is None or self._proc.poll() is not None:
             raise SessionError("Model is not loaded. Run load() first.")
@@ -465,10 +516,14 @@ class GgufServerSession(ModelSession):
         streaming = on_token is not None or on_thinking is not None
         payload: dict[str, Any] = {
             "messages": messages,
-            "max_tokens": int(max_new_tokens),
             "temperature": float(temperature),
             "stream": streaming,
         }
+        if max_new_tokens is not None and int(max_new_tokens) > 0:
+            payload["max_tokens"] = int(max_new_tokens)
+        if not enable_thinking:
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
+            payload["reasoning_budget"] = 0
         if streaming:
             payload["stream_options"] = {"include_usage": True}
 
@@ -731,17 +786,22 @@ class TransformersSession(ModelSession):
         self,
         messages: list[dict[str, str]],
         *,
-        max_new_tokens: int = 512,
+        max_new_tokens: int | None = None,
         temperature: float = 0.2,
         on_token: TokenCallback | None = None,
         on_thinking: ThinkingCallback | None = None,
-        show_thinking: bool = False,
+        show_thinking: bool = True,
+        enable_thinking: bool = True,
     ) -> ChatResult:
-        del on_thinking, show_thinking
+        del on_thinking, show_thinking, enable_thinking
         if not self._loaded or self._pipe is None:
             raise SessionError("Model is not loaded. Run load() first.")
 
         rendered = self._render_messages(messages)
+        # transformers truncates to max_length=20 if max_new_tokens is omitted, so use a generous
+        # budget when the user selects uncapped (None/0) generation.
+        has_cap = max_new_tokens is not None and int(max_new_tokens) > 0
+        effective_max_tokens = int(max_new_tokens) if has_cap else 4096
         t_start = time.monotonic()
 
         # Live token streaming for real causal-LM transformers pipelines via TextIteratorStreamer.
@@ -762,7 +822,7 @@ class TransformersSession(ModelSession):
                     self._tokenizer, skip_prompt=True, skip_special_tokens=True
                 )
                 gen_kwargs: dict[str, Any] = {
-                    "max_new_tokens": int(max_new_tokens),
+                    "max_new_tokens": effective_max_tokens,
                     "return_full_text": False,
                     "streamer": streamer,
                 }
@@ -811,7 +871,7 @@ class TransformersSession(ModelSession):
 
         if self._task == "text-generation":
             gen_kwargs = {
-                "max_new_tokens": int(max_new_tokens),
+                "max_new_tokens": effective_max_tokens,
                 "return_full_text": False,
             }
             if temperature > 0:
@@ -827,7 +887,7 @@ class TransformersSession(ModelSession):
                 else str(first).strip()
             )
         else:
-            raw = self._pipe(rendered, max_new_tokens=int(max_new_tokens))
+            raw = self._pipe(rendered, max_new_tokens=effective_max_tokens)
             first = raw[0] if isinstance(raw, list) and raw else raw
             if isinstance(first, dict):
                 reply = str(
@@ -878,6 +938,9 @@ def create_model_session(
     gguf_file: str | None = None,
     gpu_layers: str = "auto",
     ctx_size: int = 4096,
+    cpu_moe: bool | None = None,
+    flash_attn: bool = True,
+    kv_quant: str | None = "q8_0",
     device: str = "auto",
     task_override: str | None = None,
 ) -> ModelSession:
@@ -902,6 +965,9 @@ def create_model_session(
             gguf_file=gguf_file,
             gpu_layers=effective_ngl,
             ctx_size=ctx_size,
+            cpu_moe=cpu_moe,
+            flash_attn=flash_attn,
+            kv_quant=kv_quant,
         )
 
     return TransformersSession(
