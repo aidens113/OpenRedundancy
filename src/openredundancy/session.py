@@ -52,6 +52,7 @@ class ChatResult:
     tokens_per_second: float = 0.0
     prompt_tokens_per_second: float | None = None
     reasoning_text: str = ""
+    finish_reason: str | None = None
 
     def format_stats(self) -> str:
         parts: list[str] = []
@@ -63,6 +64,8 @@ class ChatResult:
             parts.append(f"{self.elapsed_seconds:.1f}s")
         if self.prompt_tokens_per_second and self.prompt_tokens_per_second > 0:
             parts.append(f"prompt {self.prompt_tokens_per_second:.1f} tok/s")
+        if self.finish_reason == "length":
+            parts.append("STOPPED: context/token limit reached")
         return " | ".join(parts) if parts else "done"
 
 
@@ -275,7 +278,7 @@ class GgufServerSession(ModelSession):
         *,
         gguf_file: str | None = None,
         gpu_layers: str = "auto",
-        ctx_size: int = 4096,
+        ctx_size: int = 16384,
         cpu_moe: bool | None = None,
         flash_attn: bool = True,
         kv_quant: str | None = "q8_0",
@@ -503,7 +506,9 @@ class GgufServerSession(ModelSession):
         messages: list[dict[str, str]],
         *,
         max_new_tokens: int | None = None,
-        temperature: float = 0.2,
+        temperature: float = 0.6,
+        top_p: float = 0.95,
+        presence_penalty: float = 0.5,
         on_token: TokenCallback | None = None,
         on_thinking: ThinkingCallback | None = None,
         show_thinking: bool = True,
@@ -517,6 +522,8 @@ class GgufServerSession(ModelSession):
         payload: dict[str, Any] = {
             "messages": messages,
             "temperature": float(temperature),
+            "top_p": float(top_p),
+            "presence_penalty": float(presence_penalty),
             "stream": streaming,
         }
         if max_new_tokens is not None and int(max_new_tokens) > 0:
@@ -536,6 +543,7 @@ class GgufServerSession(ModelSession):
                 data = resp.json()
                 choice = (data.get("choices") or [{}])[0]
                 msg = choice.get("message") or {}
+                finish_reason = choice.get("finish_reason")
                 content = str(msg.get("content") or "").strip()
                 reasoning = str(msg.get("reasoning_content") or "").strip()
                 usage = data.get("usage") or {}
@@ -565,6 +573,7 @@ class GgufServerSession(ModelSession):
                     tokens_per_second=tps,
                     prompt_tokens_per_second=prompt_tps,
                     reasoning_text=reasoning,
+                    finish_reason=str(finish_reason) if finish_reason else None,
                 )
 
             content_chunks: list[str] = []
@@ -572,6 +581,7 @@ class GgufServerSession(ModelSession):
             chunk_count = 0
             timings: dict[str, Any] = {}
             usage: dict[str, Any] = {}
+            finish_reason_seen: str | None = None
             first_token_at: float | None = None
 
             with requests.post(
@@ -598,6 +608,8 @@ class GgufServerSession(ModelSession):
                     choices = event.get("choices") or []
                     if not choices:
                         continue
+                    if choices[0].get("finish_reason"):
+                        finish_reason_seen = str(choices[0]["finish_reason"])
                     delta = choices[0].get("delta") or {}
 
                     reasoning_piece = delta.get("reasoning_content")
@@ -648,6 +660,7 @@ class GgufServerSession(ModelSession):
                 tokens_per_second=tps,
                 prompt_tokens_per_second=prompt_tps,
                 reasoning_text="".join(reasoning_chunks).strip(),
+                finish_reason=finish_reason_seen,
             )
         except requests.RequestException as exc:
             raise SessionError(f"Offline llama-server request failed: {exc}") from exc
@@ -937,7 +950,7 @@ def create_model_session(
     *,
     gguf_file: str | None = None,
     gpu_layers: str = "auto",
-    ctx_size: int = 4096,
+    ctx_size: int = 16384,
     cpu_moe: bool | None = None,
     flash_attn: bool = True,
     kv_quant: str | None = "q8_0",

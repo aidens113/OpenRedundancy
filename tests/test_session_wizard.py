@@ -40,6 +40,9 @@ def test_chat_result_format_stats() -> None:
     assert "2.5s" in formatted
     assert "prompt 95.4 tok/s" in formatted
 
+    truncated = ChatResult(text="...", completion_tokens=4096, finish_reason="length")
+    assert "STOPPED: context/token limit reached" in truncated.format_stats()
+
 
 def test_gguf_server_session_loads_once_streams_and_unloads_cleanly(
     tmp_path: Path,

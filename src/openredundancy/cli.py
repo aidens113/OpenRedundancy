@@ -255,7 +255,7 @@ def wizard_cmd(
     gpu_layers: str = typer.Option(
         "auto", "--gpu-layers", help="GGUF GPU layers: 'auto', 'all', 'cpu', or an integer."
     ),
-    ctx_size: int = typer.Option(4096, "--ctx-size", min=256, help="GGUF context window size."),
+    ctx_size: int = typer.Option(16384, "--ctx-size", min=256, help="GGUF context window size."),
     cpu_moe: bool | None = typer.Option(
         None,
         "--cpu-moe/--no-cpu-moe",
@@ -264,7 +264,7 @@ def wizard_cmd(
     max_new_tokens: int = typer.Option(
         0, "--max-new-tokens", min=0, help="Optional token cap (0 = unlimited until EOS)."
     ),
-    temperature: float = typer.Option(0.2, "--temperature", min=0.0),
+    temperature: float = typer.Option(0.6, "--temperature", min=0.0),
     top_k: int = typer.Option(3, "--top-k", min=0),
     device: str = typer.Option("auto", "--device", help="auto, cuda, or cpu."),
     show_thinking: bool = typer.Option(
@@ -741,7 +741,7 @@ def models_chat_cmd(
     max_new_tokens: int = typer.Option(
         0, "--max-new-tokens", min=0, help="Optional token cap (0 = unlimited until EOS)."
     ),
-    temperature: float = typer.Option(0.2, "--temperature", min=0.0),
+    temperature: float = typer.Option(0.6, "--temperature", min=0.0),
     device: str = typer.Option("auto", "--device"),
     gguf: str | None = typer.Option(
         None, "--gguf", help="Specific GGUF quant or filename (for multi-quant GGUF repos)."
@@ -749,7 +749,7 @@ def models_chat_cmd(
     gpu_layers: str = typer.Option(
         "auto", "--gpu-layers", help="GGUF GPU layers: 'auto', 'all', 'cpu', or an integer."
     ),
-    ctx_size: int = typer.Option(4096, "--ctx-size", min=256, help="GGUF context window size."),
+    ctx_size: int = typer.Option(16384, "--ctx-size", min=256, help="GGUF context window size."),
     cpu_moe: bool | None = typer.Option(
         None,
         "--cpu-moe/--no-cpu-moe",
