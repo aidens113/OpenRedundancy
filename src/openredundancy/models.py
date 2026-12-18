@@ -704,13 +704,14 @@ def run_model_offline(
     contexts: list[dict[str, str]] | None = None,
     candidate_labels: list[str] | None = None,
     image: str | Path | None = None,
-    max_new_tokens: int = 256,
+    max_new_tokens: int | None = None,
     temperature: float = 0.2,
     device: str = "auto",
     task_override: str | None = None,
     gguf_file: str | None = None,
     gpu_layers: str = "auto",
     ctx_size: int = 4096,
+    cpu_moe: bool = False,
 ) -> dict[str, Any]:
     """Run a locally installed Hugging Face (transformers) or GGUF (llama.cpp) model offline."""
     # Lock offline env vars BEFORE importing transformers or torch.
@@ -746,7 +747,12 @@ def run_model_offline(
             temperature=temperature,
             ctx_size=ctx_size,
             gpu_layers=effective_ngl,
+            cpu_moe=cpu_moe,
         )
+
+    effective_max_tokens = (
+        int(max_new_tokens) if (max_new_tokens is not None and int(max_new_tokens) > 0) else 4096
+    )
 
     task = task_override or record.task
     if task == "auto":
@@ -829,7 +835,7 @@ def run_model_offline(
                 generation_input = effective_prompt
 
         gen_kwargs: dict[str, Any] = {
-            "max_new_tokens": max_new_tokens,
+            "max_new_tokens": effective_max_tokens,
             "return_full_text": False,
         }
         if temperature > 0:
@@ -849,7 +855,7 @@ def run_model_offline(
         return result
 
     if task in {"text2text-generation", "summarization", "translation"}:
-        raw = pipe(effective_prompt, max_new_tokens=max_new_tokens)
+        raw = pipe(effective_prompt, max_new_tokens=effective_max_tokens)
         first = raw[0] if isinstance(raw, list) and raw else raw
         if isinstance(first, dict):
             output_text = str(
@@ -940,7 +946,7 @@ def run_model_offline(
                 ],
             }
         ]
-        raw = pipe(text=messages, max_new_tokens=max_new_tokens, return_full_text=False)
+        raw = pipe(text=messages, max_new_tokens=effective_max_tokens, return_full_text=False)
         first = raw[0] if isinstance(raw, list) and raw else raw
         if isinstance(first, dict):
             generated = first.get("generated_text", "")

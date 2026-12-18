@@ -84,8 +84,8 @@ openredundancy knowledge list
 openredundancy knowledge search "water purification boiling"
 openredundancy knowledge read simplewiki "Water purification"
 
-# Install prebuilt llama.cpp binaries onto F: for offline GGUF inference (cuda, vulkan, or cpu)
-openredundancy runtime install-llama-cpp --backend cuda
+# Install portable llama.cpp runtimes onto F: (all = cuda + vulkan + cpu for any PC!)
+openredundancy runtime install-llama-cpp --backend all
 openredundancy runtime status
 
 # Launch the interactive offline wizard (load model ONCE, stream chat + tok/s, search KBs, auto-unload)

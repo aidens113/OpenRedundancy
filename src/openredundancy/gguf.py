@@ -223,14 +223,70 @@ def select_gguf_file(model_dir: Path, selector: str | None = None) -> GgufEntry:
     )
 
 
-def _search_dirs_for_llama_cpp(config: StorageConfig) -> list[Path]:
+def has_cuda_gpu() -> bool:
+    """Fast hardware probe returning True when an NVIDIA CUDA GPU is available on this host."""
+    if shutil.which("nvidia-smi"):
+        try:
+            proc = subprocess.run(
+                ["nvidia-smi", "-L"],
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=False,
+            )
+            if proc.returncode == 0 and "GPU " in (proc.stdout or ""):
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def installed_llama_cpp_backends(config: StorageConfig) -> dict[str, Path]:
+    """Return a mapping of installed managed backends (`cuda`, `vulkan`, `cpu`) to executables."""
+    found: dict[str, Path] = {}
+    for backend_name in ("cuda", "vulkan", "cpu"):
+        bdir = config.llama_cpp_dir / backend_name
+        if not bdir.is_dir():
+            continue
+        for binary_name in _BINARY_CANDIDATES_SERVER + _BINARY_CANDIDATES_CLI:
+            candidate = bdir / binary_name
+            if candidate.is_file():
+                found[backend_name] = bdir
+                break
+    return found
+
+
+def _search_dirs_for_llama_cpp(
+    config: StorageConfig,
+    *,
+    backend: str = "auto",
+    prefer_cpu: bool = False,
+) -> list[Path]:
     dirs: list[Path] = []
     env_override = os.environ.get("OPENREDUNDANCY_LLAMA_CPP_BIN", "").strip()
     if env_override:
         override_path = Path(env_override)
         if override_path.is_dir():
             dirs.append(override_path)
-    dirs.append(config.llama_cpp_dir)
+
+    normalized = backend.strip().lower()
+    if normalized in {"cuda", "vulkan", "cpu"}:
+        dirs.append(config.llama_cpp_dir / normalized)
+    else:
+        if prefer_cpu:
+            order = ("cpu", "vulkan", "cuda")
+        elif has_cuda_gpu():
+            order = ("cuda", "vulkan", "cpu")
+        else:
+            # Non-NVIDIA host (AMD/Intel GPU or CPU-only): skip CUDA DLLs entirely.
+            order = ("vulkan", "cpu")
+        for name in order:
+            dirs.append(config.llama_cpp_dir / name)
+
+    # Legacy flat install directory fallback (data/bin/llama.cpp directly).
+    if config.llama_cpp_dir not in dirs:
+        dirs.append(config.llama_cpp_dir)
+
     # Check sibling llama.cpp build folders on F: (including parent dir ..\llama.cpp).
     sibling_base = config.data_dir.parent.parent / "llama.cpp"
     for candidate in (
@@ -248,17 +304,19 @@ def find_llama_cpp_binary(
     config: StorageConfig,
     *,
     prefer_completion: bool = False,
+    backend: str = "auto",
+    prefer_cpu: bool = False,
 ) -> Path | None:
-    """Locate a local llama.cpp executable (`llama-completion` or `llama-cli`) offline."""
+    """Locate a local llama.cpp executable (`llama-cli` or `llama-completion`) offline."""
     candidates = _BINARY_CANDIDATES_COMPLETION if prefer_completion else _BINARY_CANDIDATES_CLI
 
     env_override = os.environ.get("OPENREDUNDANCY_LLAMA_CPP_BIN", "").strip()
-    if env_override:
+    if env_override and backend == "auto" and not prefer_cpu:
         override_path = Path(env_override)
         if override_path.is_file():
             return override_path
 
-    for directory in _search_dirs_for_llama_cpp(config):
+    for directory in _search_dirs_for_llama_cpp(config, backend=backend, prefer_cpu=prefer_cpu):
         if not directory.is_dir():
             continue
         for binary_name in candidates:
@@ -273,10 +331,15 @@ def find_llama_cpp_binary(
     return None
 
 
-def find_llama_server_binary(config: StorageConfig) -> Path | None:
+def find_llama_server_binary(
+    config: StorageConfig,
+    *,
+    backend: str = "auto",
+    prefer_cpu: bool = False,
+) -> Path | None:
     """Locate a local llama-server executable for persistent offline GGUF sessions."""
     env_override = os.environ.get("OPENREDUNDANCY_LLAMA_CPP_BIN", "").strip()
-    if env_override:
+    if env_override and backend == "auto" and not prefer_cpu:
         override_path = Path(env_override)
         if override_path.is_file():
             if "server" in override_path.stem.lower():
@@ -287,7 +350,7 @@ def find_llama_server_binary(config: StorageConfig) -> Path | None:
             if sibling_server.is_file():
                 return sibling_server
 
-    for directory in _search_dirs_for_llama_cpp(config):
+    for directory in _search_dirs_for_llama_cpp(config, backend=backend, prefer_cpu=prefer_cpu):
         if not directory.is_dir():
             continue
         for binary_name in _BINARY_CANDIDATES_SERVER:
@@ -409,17 +472,27 @@ def _select_release_assets(
 def install_llama_cpp_runtime(
     config: StorageConfig,
     *,
-    backend: str = "cuda",
+    backend: str = "all",
     progress_cb: ProgressCallback | None = None,
 ) -> dict[str, Any]:
-    """Download and extract prebuilt Windows llama.cpp binaries strictly onto F:."""
+    """Download and extract prebuilt Windows llama.cpp binaries strictly onto F:.
+
+    `backend` may be `"cuda"`, `"vulkan"`, `"cpu"`, or `"all"` (installs all three side-by-side
+    under `data/bin/llama.cpp/{cuda,vulkan,cpu}/` for plug-and-play portability across machines).
+    """
     config.ensure_directories()
     apply_environment(config, offline=False)
 
-    install_dir = ensure_f_drive(
-        config.llama_cpp_dir, allow_non_f_drive=config.allow_non_f_drive
-    )
-    install_dir.mkdir(parents=True, exist_ok=True)
+    normalized = backend.strip().lower()
+    if normalized == "all":
+        backends_to_install = ("cuda", "vulkan", "cpu")
+    elif normalized in {"cuda", "vulkan", "cpu"}:
+        backends_to_install = (normalized,)
+    else:
+        raise ValueError(
+            f"Unsupported llama.cpp backend {backend!r}. "
+            "Expected one of: all, cuda, vulkan, cpu."
+        )
 
     try:
         resp = requests.get(
@@ -435,47 +508,75 @@ def install_llama_cpp_runtime(
     if not isinstance(releases, list):
         raise GgufError("Unexpected response format from GitHub Releases API.")
 
-    tag, assets = _select_release_assets(releases, backend)
-
     from openredundancy.knowledge import download_file
 
-    extracted_total = 0
-    asset_names: list[str] = []
-    for asset in assets:
-        name = str(asset["name"])
-        url = str(asset["browser_download_url"])
-        asset_names.append(name)
-        zip_dest = ensure_f_drive(
-            config.tmp_dir / name, allow_non_f_drive=config.allow_non_f_drive
+    installed_results: list[dict[str, Any]] = []
+    for target_backend in backends_to_install:
+        install_dir = ensure_f_drive(
+            config.llama_cpp_dir / target_backend,
+            allow_non_f_drive=config.allow_non_f_drive,
         )
-        try:
-            downloaded, _ = download_file(url, zip_dest, progress_cb=progress_cb)
-            extracted_total += _safe_extract_zip(downloaded, install_dir)
-        finally:
-            if zip_dest.exists():
-                try:
-                    zip_dest.unlink()
-                except OSError:
-                    pass
+        install_dir.mkdir(parents=True, exist_ok=True)
+        tag, assets = _select_release_assets(releases, target_backend)
 
-    binary = find_llama_cpp_binary(config)
-    if binary is None:
-        raise GgufError(
-            f"Extracted {extracted_total} files to {install_dir}, "
-            "but neither llama-completion.exe nor llama-cli.exe was found."
+        extracted_total = 0
+        asset_names: list[str] = []
+        for asset in assets:
+            name = str(asset["name"])
+            url = str(asset["browser_download_url"])
+            asset_names.append(name)
+            zip_dest = ensure_f_drive(
+                config.tmp_dir / name, allow_non_f_drive=config.allow_non_f_drive
+            )
+            try:
+                downloaded, _ = download_file(url, zip_dest, progress_cb=progress_cb)
+                extracted_total += _safe_extract_zip(downloaded, install_dir)
+            finally:
+                if zip_dest.exists():
+                    try:
+                        zip_dest.unlink()
+                    except OSError:
+                        pass
+
+        binary = find_llama_cpp_binary(config, backend=target_backend)
+        if binary is None:
+            raise GgufError(
+                f"Extracted {extracted_total} files to {install_dir}, "
+                "but neither llama-cli.exe nor llama-completion.exe was found."
+            )
+
+        version = get_llama_cpp_version(binary)
+        meta = {
+            "tag": tag,
+            "backend": target_backend,
+            "assets": asset_names,
+            "binary": str(binary),
+            "version": version,
+            "files_extracted": extracted_total,
+        }
+        (install_dir / "runtime.json").write_text(
+            json.dumps(meta, indent=2) + "\n", encoding="utf-8"
         )
+        installed_results.append(meta)
 
-    version = get_llama_cpp_version(binary)
-    meta = {
-        "tag": tag,
-        "backend": backend.lower(),
-        "assets": asset_names,
-        "binary": str(binary),
-        "version": version,
-        "files_extracted": extracted_total,
+    if len(installed_results) == 1:
+        return installed_results[0]
+    return {
+        "tag": installed_results[0]["tag"],
+        "backend": "all",
+        "binary": installed_results[0]["binary"],
+        "installed": installed_results,
     }
-    (install_dir / "runtime.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
-    return meta
+
+
+def should_auto_cpu_moe(record: ModelRecord, entry: GgufEntry) -> bool:
+    """Return True when a large MoE GGUF (>10 GiB) should keep MoE experts in CPU RAM."""
+    if entry.total_size_bytes < 10 * (1024**3):
+        return False
+    haystack = " ".join(
+        [record.id, record.repo_id, entry.name, *record.architectures]
+    ).lower()
+    return any(tok in haystack for tok in ("moe", "-a3b", "-a22b", "mixtral", "deepseek"))
 
 
 def _resolve_gpu_layers(gpu_layers: str) -> str:
@@ -554,10 +655,12 @@ def run_gguf_offline(
     context: str | None = None,
     contexts: list[dict[str, str]] | None = None,
     image: str | Path | None = None,
-    max_new_tokens: int = 256,
+    max_new_tokens: int | None = None,
     temperature: float = 0.2,
     ctx_size: int = 4096,
     gpu_layers: str = "auto",
+    cpu_moe: bool = False,
+    flash_attn: bool = True,
     binary_override: Path | None = None,
 ) -> dict[str, Any]:
     """Run a locally downloaded GGUF model strictly offline via llama.cpp on F:."""
@@ -574,7 +677,11 @@ def run_gguf_offline(
     selected = select_gguf_file(model_dir, gguf_file)
     gguf_path = ensure_f_drive(selected.entry_path, allow_non_f_drive=config.allow_non_f_drive)
 
-    binary = binary_override or find_llama_cpp_binary(config, prefer_completion=False)
+    resolved_ngl = _resolve_gpu_layers(gpu_layers)
+    prefer_cpu = resolved_ngl == "0"
+    binary = binary_override or find_llama_cpp_binary(
+        config, prefer_completion=False, prefer_cpu=prefer_cpu
+    )
     if binary is None or not binary.is_file():
         raise GgufRuntimeNotFoundError(
             "No local llama.cpp executable found to run GGUF models offline. "
@@ -601,7 +708,6 @@ def run_gguf_offline(
                 f"Image input requested, but no mmproj*.gguf projector was found in {model_dir}."
             )
 
-    resolved_ngl = _resolve_gpu_layers(gpu_layers)
     is_completion_binary = binary.stem.lower() == "llama-completion"
 
     # Stage prompt in a temp file on F: to avoid Windows command-line length limits on RAG prompts.
@@ -618,6 +724,7 @@ def run_gguf_offline(
             tmp_fh.write(effective_prompt)
             prompt_file_path = Path(tmp_fh.name)
 
+        n_predict = str(max_new_tokens) if (max_new_tokens and max_new_tokens > 0) else "-1"
         cmd: list[str] = [
             str(binary),
             "-m",
@@ -625,7 +732,7 @@ def run_gguf_offline(
             "-f",
             str(prompt_file_path),
             "-n",
-            str(max_new_tokens),
+            n_predict,
             "--temp",
             str(temperature),
             "-c",
@@ -639,6 +746,10 @@ def run_gguf_offline(
             "off",
             "--log-disable",
         ]
+        if flash_attn:
+            cmd.extend(["-fa", "on"])
+        if cpu_moe:
+            cmd.append("--cpu-moe")
         if is_completion_binary:
             cmd.append("-cnv")
         else:

@@ -134,12 +134,18 @@ def test_gguf_server_session_loads_once_streams_and_unloads_cleanly(
     monkeypatch.setattr("openredundancy.session.requests.get", _fake_get)
     monkeypatch.setattr("openredundancy.session.requests.post", lambda *a, **kw: _FakeStreamResp())
 
-    sess = GgufServerSession(cfg, rec, binary_override=fake_server, gpu_layers="auto")
+    sess = GgufServerSession(
+        cfg, rec, binary_override=fake_server, gpu_layers="auto", cpu_moe=True
+    )
     with sess:
         assert sess.is_loaded is True
         assert os.environ.get("HF_HUB_OFFLINE") == "1"
         assert "--host" in captured_cmd and "127.0.0.1" in captured_cmd
         assert "--no-webui" in captured_cmd
+        assert "-fa" in captured_cmd and "on" in captured_cmd
+        assert "-ctk" in captured_cmd and "q8_0" in captured_cmd
+        assert "--cpu-moe" in captured_cmd
+        assert "--cache-reuse" in captured_cmd
         assert lifecycle["started"] == 1
 
         # Second load() is a no-op while already loaded.
@@ -263,12 +269,14 @@ class _FakeSession(ModelSession):
         self,
         messages: list[dict[str, str]],
         *,
-        max_new_tokens: int = 512,
+        max_new_tokens: int | None = None,
         temperature: float = 0.2,
         on_token: Any = None,
         on_thinking: Any = None,
-        show_thinking: bool = False,
+        show_thinking: bool = True,
+        enable_thinking: bool = True,
     ) -> ChatResult:
+        del max_new_tokens, temperature, on_thinking, show_thinking, enable_thinking
         self.received_messages.append(messages)
         reply = "Boil water for 1 minute."
         if on_token:
@@ -332,6 +340,8 @@ def test_offline_wizard_load_chat_rag_unload_and_exit_cleanup(
     monkeypatch.setattr(out_console, "input", lambda prompt="": next(scripted_inputs))
 
     wizard = OfflineWizard(cfg, reg, console=out_console)
+    assert wizard.show_thinking is True
+    assert wizard.max_new_tokens is None
     wizard.run(initial_model="demo-llm", initial_kb="guide", skip_startup_prompt=True)
 
     assert len(created_sessions) == 2

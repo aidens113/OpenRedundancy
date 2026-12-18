@@ -167,6 +167,7 @@ def test_run_gguf_offline_and_auto_dispatch(
         captured["prompt_text"] = prompt_file.read_text(encoding="utf-8")
         return _FakeCompleted()
 
+    monkeypatch.setattr("openredundancy.gguf.has_cuda_gpu", lambda: True)
     monkeypatch.setattr("openredundancy.gguf.subprocess.run", _fake_subprocess_run)
 
     # Auto-dispatches through run_model_offline to llama.cpp GGUF backend!
@@ -279,4 +280,20 @@ def test_select_release_assets_and_install_runtime(
     assert meta["tag"] == "b13435"
     assert meta["backend"] == "vulkan"
     assert Path(meta["binary"]).name == "llama-cli.exe"
-    assert (cfg.llama_cpp_dir / "runtime.json").is_file()
+    assert (cfg.llama_cpp_dir / "vulkan" / "runtime.json").is_file()
+
+    # Verify non-CUDA host automatically skips cuda/ and selects vulkan/ -> cpu/.
+    cuda_bin = cfg.llama_cpp_dir / "cuda" / "llama-cli.exe"
+    cuda_bin.parent.mkdir(parents=True, exist_ok=True)
+    cuda_bin.write_bytes(b"cuda-exe")
+    cpu_bin = cfg.llama_cpp_dir / "cpu" / "llama-cli.exe"
+    cpu_bin.parent.mkdir(parents=True, exist_ok=True)
+    cpu_bin.write_bytes(b"cpu-exe")
+    monkeypatch.delenv("OPENREDUNDANCY_LLAMA_CPP_BIN", raising=False)
+
+    monkeypatch.setattr("openredundancy.gguf.has_cuda_gpu", lambda: True)
+    assert find_llama_cpp_binary(cfg) == cuda_bin
+
+    monkeypatch.setattr("openredundancy.gguf.has_cuda_gpu", lambda: False)
+    assert find_llama_cpp_binary(cfg) == cfg.llama_cpp_dir / "vulkan" / "llama-cli.exe"
+    assert find_llama_cpp_binary(cfg, prefer_cpu=True) == cpu_bin

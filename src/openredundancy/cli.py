@@ -25,6 +25,7 @@ from openredundancy.gguf import (
     find_llama_cpp_binary,
     get_llama_cpp_version,
     install_llama_cpp_runtime,
+    installed_llama_cpp_backends,
     is_gguf_model_dir,
 )
 from openredundancy.knowledge import (
@@ -255,12 +256,26 @@ def wizard_cmd(
         "auto", "--gpu-layers", help="GGUF GPU layers: 'auto', 'all', 'cpu', or an integer."
     ),
     ctx_size: int = typer.Option(4096, "--ctx-size", min=256, help="GGUF context window size."),
-    max_new_tokens: int = typer.Option(512, "--max-new-tokens", min=1),
+    cpu_moe: bool | None = typer.Option(
+        None,
+        "--cpu-moe/--no-cpu-moe",
+        help="Keep MoE experts in CPU RAM (default: auto for large >10 GB MoE models).",
+    ),
+    max_new_tokens: int = typer.Option(
+        0, "--max-new-tokens", min=0, help="Optional token cap (0 = unlimited until EOS)."
+    ),
     temperature: float = typer.Option(0.2, "--temperature", min=0.0),
     top_k: int = typer.Option(3, "--top-k", min=0),
     device: str = typer.Option("auto", "--device", help="auto, cuda, or cpu."),
     show_thinking: bool = typer.Option(
-        False, "--show-thinking", help="Stream reasoning tokens from thinking models live."
+        True,
+        "--show-thinking/--no-show-thinking",
+        help="Stream chain-of-thought reasoning live (enabled by default).",
+    ),
+    reasoning: bool = typer.Option(
+        True,
+        "--reasoning/--no-reasoning",
+        help="Allow thinking models to reason before answering (toggleable via /set reasoning).",
     ),
 ) -> None:
     """Launch the interactive offline wizard (load once, stream chat + tok/s, auto-unload)."""
@@ -271,11 +286,13 @@ def wizard_cmd(
         console=console,
         gpu_layers=gpu_layers,
         ctx_size=ctx_size,
-        max_new_tokens=max_new_tokens,
+        cpu_moe=cpu_moe,
+        max_new_tokens=max_new_tokens or None,
         temperature=temperature,
         top_k=top_k,
         device=device,
         show_thinking=show_thinking,
+        enable_thinking=reasoning,
     )
     wizard.run(initial_model=model, initial_kb=kb, initial_gguf=gguf)
 
@@ -291,7 +308,9 @@ def ask_cmd(
     top_k: int = typer.Option(
         3, "--top-k", min=0, help="Number of knowledge snippets to retrieve."
     ),
-    max_new_tokens: int = typer.Option(256, "--max-new-tokens", min=1),
+    max_new_tokens: int = typer.Option(
+        0, "--max-new-tokens", min=0, help="Optional token cap (0 = unlimited until EOS)."
+    ),
     temperature: float = typer.Option(0.2, "--temperature", min=0.0),
     device: str = typer.Option("auto", "--device", help="auto, cuda, or cpu."),
     gguf: str | None = typer.Option(
@@ -301,6 +320,9 @@ def ask_cmd(
         "auto", "--gpu-layers", help="GGUF GPU layers: 'auto', 'all', 'cpu', or an integer."
     ),
     ctx_size: int = typer.Option(4096, "--ctx-size", min=256, help="GGUF context window size."),
+    cpu_moe: bool = typer.Option(
+        False, "--cpu-moe", help="Keep MoE experts in CPU RAM so attention/KV stay on GPU."
+    ),
 ) -> None:
     """Search offline knowledge bases on F: and answer using a local Hugging Face or GGUF model."""
     config, registry = _resolve_context(ctx)
@@ -327,12 +349,13 @@ def ask_cmd(
             model,
             question,
             contexts=contexts or None,
-            max_new_tokens=max_new_tokens,
+            max_new_tokens=max_new_tokens or None,
             temperature=temperature,
             device=device,
             gguf_file=gguf,
             gpu_layers=gpu_layers,
             ctx_size=ctx_size,
+            cpu_moe=cpu_moe,
         )
     except (
         ModelNotFoundError,
@@ -631,7 +654,9 @@ def models_run_cmd(
         None, "--image", help="Local image file path for image-text-to-text vision-language models."
     ),
     task: str | None = typer.Option(None, "--task", help="Override detected task type."),
-    max_new_tokens: int = typer.Option(256, "--max-new-tokens", min=1),
+    max_new_tokens: int = typer.Option(
+        0, "--max-new-tokens", min=0, help="Optional token cap (0 = unlimited until EOS)."
+    ),
     temperature: float = typer.Option(0.2, "--temperature", min=0.0),
     device: str = typer.Option("auto", "--device", help="auto, cuda, or cpu."),
     gguf: str | None = typer.Option(
@@ -641,6 +666,9 @@ def models_run_cmd(
         "auto", "--gpu-layers", help="GGUF GPU layers: 'auto', 'all', 'cpu', or an integer."
     ),
     ctx_size: int = typer.Option(4096, "--ctx-size", min=256, help="GGUF context window size."),
+    cpu_moe: bool = typer.Option(
+        False, "--cpu-moe", help="Keep MoE experts in CPU RAM so attention/KV stay on GPU."
+    ),
 ) -> None:
     """Run an installed Hugging Face or GGUF model strictly offline from F:."""
     config, registry = _resolve_context(ctx)
@@ -670,13 +698,14 @@ def models_run_cmd(
             contexts=contexts,
             candidate_labels=candidate_labels,
             image=image,
-            max_new_tokens=max_new_tokens,
+            max_new_tokens=max_new_tokens or None,
             temperature=temperature,
             device=device,
             task_override=task,
             gguf_file=gguf,
             gpu_layers=gpu_layers,
             ctx_size=ctx_size,
+            cpu_moe=cpu_moe,
         )
     except (
         ModelNotFoundError,
@@ -709,7 +738,9 @@ def models_chat_cmd(
         "--system",
         help="System prompt.",
     ),
-    max_new_tokens: int = typer.Option(512, "--max-new-tokens", min=1),
+    max_new_tokens: int = typer.Option(
+        0, "--max-new-tokens", min=0, help="Optional token cap (0 = unlimited until EOS)."
+    ),
     temperature: float = typer.Option(0.2, "--temperature", min=0.0),
     device: str = typer.Option("auto", "--device"),
     gguf: str | None = typer.Option(
@@ -719,8 +750,20 @@ def models_chat_cmd(
         "auto", "--gpu-layers", help="GGUF GPU layers: 'auto', 'all', 'cpu', or an integer."
     ),
     ctx_size: int = typer.Option(4096, "--ctx-size", min=256, help="GGUF context window size."),
+    cpu_moe: bool | None = typer.Option(
+        None,
+        "--cpu-moe/--no-cpu-moe",
+        help="Keep MoE experts in CPU RAM (default: auto for large >10 GB MoE models).",
+    ),
     show_thinking: bool = typer.Option(
-        False, "--show-thinking", help="Stream reasoning tokens from thinking models live."
+        True,
+        "--show-thinking/--no-show-thinking",
+        help="Stream chain-of-thought reasoning live (enabled by default).",
+    ),
+    reasoning: bool = typer.Option(
+        True,
+        "--reasoning/--no-reasoning",
+        help="Allow thinking models to reason before answering (toggleable via /set reasoning).",
     ),
 ) -> None:
     """Load a model ONCE into memory and start a streaming offline chat (auto-unloads on exit)."""
@@ -736,11 +779,13 @@ def models_chat_cmd(
         system_prompt=system,
         gpu_layers=gpu_layers,
         ctx_size=ctx_size,
-        max_new_tokens=max_new_tokens,
+        cpu_moe=cpu_moe,
+        max_new_tokens=max_new_tokens or None,
         temperature=temperature,
         top_k=top_k,
         device=device,
         show_thinking=show_thinking,
+        enable_thinking=reasoning,
     )
     wizard.run(initial_model=identifier, initial_kb=kb, initial_gguf=gguf)
 
@@ -1025,21 +1070,26 @@ def knowledge_remove_cmd(
 
 @runtime_app.command("status")
 def runtime_status_cmd(ctx: typer.Context) -> None:
-    """Show detected offline GGUF runtime (llama.cpp) status."""
+    """Show detected offline GGUF runtime (llama.cpp) backends and auto-selected binary."""
     config, _ = _resolve_context(ctx)
     binary = find_llama_cpp_binary(config)
+    installed = installed_llama_cpp_backends(config)
     table = Table(title="Offline GGUF Runtime (llama.cpp)", show_header=False)
     table.add_column("Field", style="bold cyan")
     table.add_column("Value")
     table.add_row("Managed bin dir", str(config.llama_cpp_dir))
+    table.add_row(
+        "Installed backends",
+        ", ".join(sorted(installed)) if installed else "[yellow]None[/yellow]",
+    )
     if binary is not None:
-        table.add_row("Detected binary", str(binary))
+        table.add_row("Active auto binary", str(binary))
         table.add_row("Version", get_llama_cpp_version(binary) or "unknown")
     else:
-        table.add_row("Detected binary", "[yellow]Not found[/yellow]")
+        table.add_row("Active auto binary", "[yellow]Not found[/yellow]")
         table.add_row(
             "Install command",
-            "openredundancy runtime install-llama-cpp --backend cuda",
+            "openredundancy runtime install-llama-cpp --backend all",
         )
     console.print(table)
 
@@ -1048,10 +1098,10 @@ def runtime_status_cmd(ctx: typer.Context) -> None:
 def runtime_install_llama_cpp_cmd(
     ctx: typer.Context,
     backend: str = typer.Option(
-        "cuda",
+        "all",
         "--backend",
         "-b",
-        help="Prebuilt Windows x64 backend: 'cuda' (NVIDIA), 'vulkan' (fast/small GPU), or 'cpu'.",
+        help="Backend(s) to install on F:: 'all' (cuda+vulkan+cpu), 'cuda', 'vulkan', or 'cpu'.",
     ),
 ) -> None:
     """Download and extract official prebuilt llama.cpp binaries strictly onto F:."""
@@ -1074,10 +1124,17 @@ def runtime_install_llama_cpp_cmd(
             _fail(str(exc))
             return
 
-    console.print(
-        f"[green]Installed llama.cpp[/green] [bold]{meta['tag']}[/bold] "
-        f"(backend={meta['backend']}) -> {meta['binary']}"
-    )
+    if meta.get("backend") == "all":
+        names = ", ".join(item["backend"] for item in meta.get("installed", []))
+        console.print(
+            f"[green]Installed portable llama.cpp[/green] [bold]{meta['tag']}[/bold] "
+            f"(backends: {names}) -> {config.llama_cpp_dir}"
+        )
+    else:
+        console.print(
+            f"[green]Installed llama.cpp[/green] [bold]{meta['tag']}[/bold] "
+            f"(backend={meta['backend']}) -> {meta['binary']}"
+        )
 
 
 def main() -> None:
