@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import fnmatch
+import importlib
 import json
 import shutil
+import threading
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -331,7 +335,17 @@ def list_hub_files(
 
     from huggingface_hub import HfApi  # type: ignore[import-not-found]
 
-    api = HfApi(token=token)
+    files = [
+        item
+        for item in _repo_file_sizes(HfApi(token=token), repo_id, revision)
+        if not pattern or fnmatch.fnmatch(item["path"].lower(), pattern.lower())
+    ]
+    files.sort(key=lambda item: item["path"].lower())
+    return files
+
+
+def _repo_file_sizes(api: Any, repo_id: str, revision: str) -> list[dict[str, Any]]:
+    """Return ``{path, size_bytes}`` for every file (not folder) in a Hub repository tree."""
     files: list[dict[str, Any]] = []
     for entry in api.list_repo_tree(repo_id=repo_id, revision=revision, recursive=True):
         # Skip folder entries (RepoFolder has no size attribute or type == "directory").
@@ -339,12 +353,150 @@ def list_hub_files(
         path = str(getattr(entry, "path", "") or getattr(entry, "rfilename", ""))
         if not path or size is None:
             continue
-        if pattern and not fnmatch.fnmatch(path.lower(), pattern.lower()):
-            continue
         files.append({"path": path, "size_bytes": int(size)})
-
-    files.sort(key=lambda item: item["path"].lower())
     return files
+
+
+ProgressCallback = Callable[[int, "int | None"], None]
+"""Called as ``progress_cb(downloaded_bytes, total_bytes_or_None)`` during model downloads."""
+
+
+def _as_pattern_list(patterns: Sequence[str] | str | None) -> list[str] | None:
+    if patterns is None:
+        return None
+    items = [patterns] if isinstance(patterns, str) else list(patterns)
+    # Mirror huggingface_hub.utils.filter_repo_objects: a trailing "/" means the whole folder.
+    return [p + "*" if p.endswith("/") else p for p in items]
+
+
+def filter_repo_paths(
+    paths: Iterable[str],
+    allow_patterns: Sequence[str] | str | None = None,
+    ignore_patterns: Sequence[str] | str | None = None,
+) -> list[str]:
+    """Apply snapshot_download's allow/ignore glob semantics to a list of repo paths."""
+    allow = _as_pattern_list(allow_patterns)
+    ignore = _as_pattern_list(ignore_patterns)
+    selected: list[str] = []
+    for path in paths:
+        if allow is not None and not any(fnmatch.fnmatch(path, p) for p in allow):
+            continue
+        if ignore is not None and any(fnmatch.fnmatch(path, p) for p in ignore):
+            continue
+        selected.append(path)
+    return selected
+
+
+def expected_download_bytes(
+    files: Iterable[dict[str, Any]],
+    allow_patterns: Sequence[str] | str | None = None,
+    ignore_patterns: Sequence[str] | str | None = None,
+) -> int:
+    """Total size in bytes of the repo files that snapshot_download would fetch."""
+    sizes = {str(item["path"]): int(item["size_bytes"]) for item in files}
+    return sum(sizes[p] for p in filter_repo_paths(sizes, allow_patterns, ignore_patterns))
+
+
+class _ByteProgress:
+    """Thread-safe aggregator of downloaded bytes across concurrent per-file downloads."""
+
+    def __init__(self, callback: ProgressCallback, total: int | None, baseline: int = 0) -> None:
+        self._callback = callback
+        self._lock = threading.Lock()
+        self._done = float(baseline)
+        self.total = total
+
+    def _clamped(self) -> int:
+        done = int(self._done)
+        return min(done, self.total) if self.total is not None else done
+
+    def add(self, n: float | None) -> None:
+        if not n or n < 0:
+            return  # Never move backwards: the callback must see monotonic byte counts.
+        with self._lock:
+            self._done += float(n)
+            self._callback(self._clamped(), self.total)
+
+    def report(self) -> None:
+        with self._lock:
+            self._callback(self._clamped(), self.total)
+
+    def finish(self) -> None:
+        with self._lock:
+            if self.total is not None:
+                self._done = max(self._done, float(self.total))
+            self._callback(self._clamped(), self.total)
+
+
+_HUB_TQDM_PATCH_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def _count_hub_file_bytes(tracker: _ByteProgress) -> Iterator[None]:
+    """Route huggingface_hub's per-file byte progress (HTTP and hf_xet) into ``tracker``.
+
+    snapshot_download does not forward ``tqdm_class`` to individual file downloads; both
+    ``http_get`` and ``xet_get`` (whose hf_xet ``progress_updater`` calls ``bar.update(bytes)``)
+    build their bars through ``huggingface_hub.utils.tqdm.tqdm``. We swap that class for a silent
+    counting subclass for the duration of the download and always restore it afterwards.
+    """
+    try:
+        hub_tqdm_module = importlib.import_module("huggingface_hub.utils.tqdm")
+    except ImportError:
+        yield
+        return
+    base = getattr(hub_tqdm_module, "tqdm", None)
+    if not isinstance(base, type):
+        yield
+        return
+
+    class _CountingTqdm(base):  # type: ignore[misc, valid-type]
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            kwargs["disable"] = True  # The caller renders its own aggregate progress bar.
+            super().__init__(*args, **kwargs)
+
+        def update(self, n: float | None = 1) -> Any:
+            tracker.add(n)
+            return super().update(n)
+
+    with _HUB_TQDM_PATCH_LOCK:
+        hub_tqdm_module.tqdm = _CountingTqdm
+        try:
+            yield
+        finally:
+            hub_tqdm_module.tqdm = base
+
+
+def _silent_tqdm_class() -> type | None:
+    """A tqdm class that hides snapshot_download's misleading whole-file "Fetching N files" bar."""
+    try:
+        from tqdm.auto import tqdm as auto_tqdm  # type: ignore[import-untyped]
+    except ImportError:
+        return None
+
+    class _SilentTqdm(auto_tqdm):  # type: ignore[misc, valid-type]
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            kwargs["disable"] = True
+            super().__init__(*args, **kwargs)
+
+    return _SilentTqdm
+
+
+def _already_present_bytes(
+    target_dir: Path, files: list[dict[str, Any]], selected: set[str]
+) -> int:
+    """Bytes of selected files already complete in ``target_dir`` (skipped by snapshot_download)."""
+    present = 0
+    for item in files:
+        if item["path"] not in selected:
+            continue
+        local = target_dir / item["path"]
+        try:
+            if local.is_file() and local.stat().st_size == int(item["size_bytes"]):
+                present += int(item["size_bytes"])
+        except OSError:
+            continue
+    return present
 
 
 def _is_nli_config(cfg: dict[str, Any]) -> bool:
@@ -503,8 +655,13 @@ def download_model(
     allow_patterns: list[str] | tuple[str, ...] | str | None = None,
     ignore_patterns: list[str] | tuple[str, ...] | str | None = None,
     notes: str = "",
+    progress_cb: ProgressCallback | None = None,
 ) -> ModelRecord:
-    """Download a Hugging Face model repository into the data root and record it in the Registry."""
+    """Download a Hugging Face model repository into the data root and record it in the Registry.
+
+    When ``progress_cb`` is given it receives ``(downloaded_bytes, total_bytes)`` as bytes arrive
+    (monotonically increasing; ``total_bytes`` is None if the repo file listing is unavailable).
+    """
     cleaned_repo, catalog_task = resolve_model_repo_id(repo_id)
     if task not in SUPPORTED_TASKS:
         raise ValueError(
@@ -534,7 +691,25 @@ def download_model(
     if ignore_patterns is not None:
         download_kwargs["ignore_patterns"] = ignore_patterns
 
-    snapshot_download(**download_kwargs)
+    if progress_cb is None:
+        snapshot_download(**download_kwargs)
+    else:
+        tracker = _prepare_byte_progress(
+            progress_cb,
+            target_dir,
+            cleaned_repo,
+            revision=revision,
+            token=token,
+            allow_patterns=allow_patterns,
+            ignore_patterns=ignore_patterns,
+        )
+        silent = _silent_tqdm_class()
+        if silent is not None:
+            download_kwargs["tqdm_class"] = silent
+        tracker.report()
+        with _count_hub_file_bytes(tracker):
+            snapshot_download(**download_kwargs)
+        tracker.finish()
 
     detected_task, architectures = detect_task_from_config(target_dir)
     resolved_task = (catalog_task or detected_task) if task == "auto" else task
@@ -552,6 +727,29 @@ def download_model(
         notes=notes,
     )
     return registry.upsert_model(record)
+
+
+def _prepare_byte_progress(
+    progress_cb: ProgressCallback,
+    target_dir: Path,
+    repo_id: str,
+    *,
+    revision: str,
+    token: str | None,
+    allow_patterns: Sequence[str] | str | None,
+    ignore_patterns: Sequence[str] | str | None,
+) -> _ByteProgress:
+    """Compute expected total bytes (same allow/ignore filtering as snapshot_download)."""
+    try:
+        from huggingface_hub import HfApi  # type: ignore[import-not-found]
+
+        files = _repo_file_sizes(HfApi(token=token), repo_id, revision)
+    except Exception:  # noqa: BLE001 - listing is best-effort; snapshot_download reports real errors
+        return _ByteProgress(progress_cb, None)
+    selected = set(filter_repo_paths([f["path"] for f in files], allow_patterns, ignore_patterns))
+    total = sum(int(f["size_bytes"]) for f in files if f["path"] in selected)
+    baseline = _already_present_bytes(target_dir, files, selected)
+    return _ByteProgress(progress_cb, total, baseline)
 
 
 def format_rag_prompt(prompt: str, contexts: list[dict[str, str]]) -> str:

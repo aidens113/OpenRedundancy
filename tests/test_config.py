@@ -122,6 +122,7 @@ def test_apply_environment_online_and_offline_locking(
         "HF_HOME",
         "HF_HUB_CACHE",
         "HF_DATASETS_CACHE",
+        "HF_XET_CACHE",
         "TORCH_HOME",
         "XDG_CACHE_HOME",
         "PIP_CACHE_DIR",
@@ -145,6 +146,7 @@ def test_apply_environment_online_and_offline_locking(
     assert os.environ["HF_HOME"] == str(cfg.hf_home)
     assert os.environ["HF_HUB_CACHE"] == str(cfg.hf_hub_cache)
     assert os.environ["HF_DATASETS_CACHE"] == str(cfg.hf_datasets_cache)
+    assert os.environ["HF_XET_CACHE"] == str(cfg.hf_home / "xet")
     assert os.environ["TORCH_HOME"] == str(cfg.torch_home)
     assert os.environ["PIP_CACHE_DIR"] == str(cfg.pip_cache_dir)
     assert os.environ["HF_HUB_DISABLE_TELEMETRY"] == "1"

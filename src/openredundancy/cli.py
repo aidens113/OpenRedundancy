@@ -9,7 +9,15 @@ import typer
 from rich.console import Console
 from rich.markup import escape as rich_escape
 from rich.panel import Panel
-from rich.progress import BarColumn, DownloadColumn, Progress, TextColumn, TransferSpeedColumn
+from rich.progress import (
+    BarColumn,
+    DownloadColumn,
+    Progress,
+    TaskProgressColumn,
+    TextColumn,
+    TimeRemainingColumn,
+    TransferSpeedColumn,
+)
 from rich.table import Table
 
 from openredundancy import __version__
@@ -554,22 +562,38 @@ def models_download_cmd(
     console.print(
         f"Downloading [bold]{resolved_repo}[/bold] onto [cyan]{config.models_dir}[/cyan]..."
     )
-    try:
-        record = download_model(
-            config,
-            registry,
-            repo_id,
-            task=task,
-            name=name,
-            revision=revision,
-            token=token,
-            allow_patterns=allow or None,
-            ignore_patterns=ignore or None,
-            notes=notes,
-        )
-    except (StorageLocationError, ValueError, RuntimeError) as exc:
-        _fail(str(exc))
-        return
+    with Progress(
+        TextColumn("[bold blue]{task.description}"),
+        BarColumn(),
+        TaskProgressColumn(),
+        DownloadColumn(),
+        TransferSpeedColumn(),
+        TimeRemainingColumn(),
+        console=console,
+    ) as progress:
+        task_id = progress.add_task(resolved_repo, total=None)
+
+        def _on_progress(downloaded: int, total: int | None) -> None:
+            progress.update(task_id, completed=downloaded, total=total)
+
+        try:
+            record = download_model(
+                config,
+                registry,
+                repo_id,
+                task=task,
+                name=name,
+                revision=revision,
+                token=token,
+                allow_patterns=allow or None,
+                ignore_patterns=ignore or None,
+                notes=notes,
+                progress_cb=_on_progress,
+            )
+        except (StorageLocationError, ValueError, RuntimeError) as exc:
+            progress.stop()
+            _fail(str(exc))
+            return
 
     console.print(
         f"[green]Installed[/green] [bold]{record.id}[/bold] "

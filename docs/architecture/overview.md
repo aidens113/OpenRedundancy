@@ -49,7 +49,7 @@ Before importing or invoking Hugging Face / `transformers` in any offline comman
 (`models run`, `models chat`, `ask`):
 
 1. `apply_environment(config, offline=True)` redirects `HF_HOME`, `HF_HUB_CACHE`,
-   `HF_DATASETS_CACHE`, `TORCH_HOME`, `XDG_CACHE_HOME`, and `PIP_CACHE_DIR` into the data root.
+   `HF_DATASETS_CACHE`, `HF_XET_CACHE`, `TORCH_HOME`, `XDG_CACHE_HOME`, and `PIP_CACHE_DIR` into the data root.
 2. It locks `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`, `HF_DATASETS_OFFLINE=1`, and
    `HF_HUB_DISABLE_TELEMETRY=1`.
 3. `transformers` loaders load directly from the registered local directory in the data root with

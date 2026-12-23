@@ -19,6 +19,8 @@ from openredundancy.models import (
     ModelOfflineError,
     detect_task_from_config,
     download_model,
+    expected_download_bytes,
+    filter_repo_paths,
     format_chat_prompt,
     format_rag_prompt,
     get_catalog_entry,
@@ -817,3 +819,160 @@ def test_list_hub_files_filters_and_sorts(
     assert [f["path"] for f in q8_only] == ["Q8_0/model-00001.gguf"]
 
 
+
+
+_REPO_FILES = [
+    {"path": "config.json", "size_bytes": 1_000},
+    {"path": "README.md", "size_bytes": 500},
+    {"path": "Q8_0/model-00001-of-00002.gguf", "size_bytes": 40_000},
+    {"path": "Q8_0/model-00002-of-00002.gguf", "size_bytes": 30_000},
+    {"path": "Q4_K_M/model.gguf", "size_bytes": 20_000},
+    {"path": "pytorch_model.bin", "size_bytes": 90_000},
+]
+
+
+def test_expected_download_bytes_applies_allow_and_ignore_filters() -> None:
+    assert expected_download_bytes(_REPO_FILES) == 181_500
+    assert expected_download_bytes(_REPO_FILES, allow_patterns=["*Q8_0*"]) == 70_000
+    assert expected_download_bytes(_REPO_FILES, allow_patterns="Q4_K_M/") == 20_000
+    assert expected_download_bytes(_REPO_FILES, ignore_patterns=["*.bin", "*.gguf"]) == 1_500
+    assert (
+        expected_download_bytes(
+            _REPO_FILES, allow_patterns=["*.gguf", "*.json"], ignore_patterns=["Q4_K_M/*"]
+        )
+        == 71_000
+    )
+    assert filter_repo_paths(["a.bin", "b.json"], ignore_patterns="*.bin") == ["b.json"]
+
+
+def test_download_model_reports_monotonic_byte_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import importlib
+
+    import huggingface_hub
+
+    # `huggingface_hub.utils.tqdm` the attribute is the class; fetch the submodule itself.
+    hub_tqdm_module = importlib.import_module("huggingface_hub.utils.tqdm")
+
+    cfg = StorageConfig(data_dir=tmp_path / "data")
+    reg = Registry(cfg.registry_path)
+    original_tqdm = hub_tqdm_module.tqdm
+
+    class _FakeEntry:
+        def __init__(self, path: str, size: int) -> None:
+            self.path = path
+            self.size = size
+
+    class _FakeHfApi:
+        def __init__(self, token: str | None = None) -> None:
+            self.token = token
+
+        def list_repo_tree(self, **kwargs: Any) -> list[_FakeEntry]:
+            return [_FakeEntry(f["path"], f["size_bytes"]) for f in _REPO_FILES]
+
+    captured: dict[str, Any] = {}
+
+    def fake_snapshot_download(**kwargs: Any) -> str:
+        captured["kwargs"] = kwargs
+        # Exercise the real per-file bar factory used by http_get/xet_get (no network).
+        for name, size in (
+            ("Q8_0/model-00001-of-00002.gguf", 40_000),
+            ("Q8_0/model-00002-of-00002.gguf", 30_000),
+        ):
+            with hub_tqdm_module._get_progress_bar_context(
+                desc=name, log_level=20, total=size, name="huggingface_hub.xet_get"
+            ) as bar:
+                for _ in range(size // 10_000):
+                    bar.update(10_000.0)  # hf_xet reports float byte increments
+                bar.update(0)
+        dest = Path(kwargs["local_dir"])
+        (dest / "config.json").write_text(json.dumps({"model_type": "llama"}), encoding="utf-8")
+        return str(dest)
+
+    monkeypatch.setattr(huggingface_hub, "HfApi", _FakeHfApi)
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", fake_snapshot_download)
+
+    events: list[tuple[int, int | None]] = []
+    download_model(
+        cfg,
+        reg,
+        "demo/gguf",
+        allow_patterns=["*Q8_0*"],
+        progress_cb=lambda done, total: events.append((done, total)),
+    )
+
+    assert hub_tqdm_module.tqdm is original_tqdm  # patch is always restored
+    assert "tqdm_class" in captured["kwargs"]  # whole-file "Fetching N files" bar is hidden
+    assert events, "progress callback was never called"
+    assert all(total == 70_000 for _, total in events)
+    done_values = [done for done, _ in events]
+    assert done_values == sorted(done_values)
+    assert done_values[0] == 0
+    assert 0 < done_values[1] < 70_000  # intermediate byte-level updates, not whole files
+    assert done_values[-1] == 70_000
+
+
+def test_download_model_progress_without_repo_listing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import huggingface_hub
+
+    cfg = StorageConfig(data_dir=tmp_path / "data")
+    reg = Registry(cfg.registry_path)
+
+    class _BrokenHfApi:
+        def __init__(self, token: str | None = None) -> None:
+            pass
+
+        def list_repo_tree(self, **kwargs: Any) -> list[Any]:
+            raise RuntimeError("listing unavailable")
+
+    monkeypatch.setattr(huggingface_hub, "HfApi", _BrokenHfApi)
+    monkeypatch.setattr(
+        huggingface_hub, "snapshot_download", lambda **kwargs: str(kwargs["local_dir"])
+    )
+
+    events: list[tuple[int, int | None]] = []
+    download_model(cfg, reg, "demo/x", progress_cb=lambda d, t: events.append((d, t)))
+    assert events and all(total is None for _, total in events)
+
+
+def test_download_model_progress_counts_already_present_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import huggingface_hub
+
+    cfg = StorageConfig(data_dir=tmp_path / "data")
+    reg = Registry(cfg.registry_path)
+    target = cfg.model_path("demo--gguf")
+    (target / "Q8_0").mkdir(parents=True)
+    (target / "Q8_0" / "model-00001-of-00002.gguf").write_bytes(b"0" * 40_000)
+
+    class _FakeEntry:
+        def __init__(self, path: str, size: int) -> None:
+            self.path = path
+            self.size = size
+
+    class _FakeHfApi:
+        def __init__(self, token: str | None = None) -> None:
+            pass
+
+        def list_repo_tree(self, **kwargs: Any) -> list[_FakeEntry]:
+            return [_FakeEntry(f["path"], f["size_bytes"]) for f in _REPO_FILES]
+
+    monkeypatch.setattr(huggingface_hub, "HfApi", _FakeHfApi)
+    monkeypatch.setattr(
+        huggingface_hub, "snapshot_download", lambda **kwargs: str(kwargs["local_dir"])
+    )
+
+    events: list[tuple[int, int | None]] = []
+    download_model(
+        cfg,
+        reg,
+        "demo/gguf",
+        allow_patterns=["*Q8_0*"],
+        progress_cb=lambda d, t: events.append((d, t)),
+    )
+    assert events[0] == (40_000, 70_000)
+    assert events[-1] == (70_000, 70_000)

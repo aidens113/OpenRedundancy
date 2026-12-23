@@ -59,7 +59,8 @@ openredundancy knowledge catalog
 # Inspect files & sizes inside a multi-quant repo before downloading
 openredundancy models files org/multi-quant-repo --filter "*Q8_0*"
 
-# Download ANY Hugging Face model (by repo ID, full HF URL, or short catalog key)
+# Download ANY Hugging Face model (by repo ID, full HF URL, or short catalog key);
+# shows a live byte-level bar (GB done / total, MB/s, ETA) across all matched files
 openredundancy models download qwen3-4b
 openredundancy models download Qwen/Qwen3-VL-4B-Instruct
 openredundancy models download https://huggingface.co/openai/whisper-large-v3-turbo
