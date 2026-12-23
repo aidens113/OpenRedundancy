@@ -2,11 +2,12 @@
 
 from openredundancy.config import (
     DEFAULT_DATA_DIR,
-    REQUIRED_DRIVE,
+    PROJECT_ROOT,
     StorageConfig,
     StorageLocationError,
     apply_environment,
-    ensure_f_drive,
+    ensure_within_root,
+    is_within_root,
     load_storage_config,
     run_doctor,
     sanitize_slug,
@@ -17,7 +18,7 @@ __version__ = "0.1.0"
 
 __all__ = [
     "DEFAULT_DATA_DIR",
-    "REQUIRED_DRIVE",
+    "PROJECT_ROOT",
     "KnowledgeRecord",
     "ModelRecord",
     "Registry",
@@ -25,7 +26,8 @@ __all__ = [
     "StorageLocationError",
     "__version__",
     "apply_environment",
-    "ensure_f_drive",
+    "ensure_within_root",
+    "is_within_root",
     "load_storage_config",
     "run_doctor",
     "sanitize_slug",

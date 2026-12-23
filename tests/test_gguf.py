@@ -92,7 +92,7 @@ def test_detect_task_handles_gguf_and_qwen4_moe(tmp_path: Path) -> None:
 
 
 def test_find_llama_cpp_binary_priority(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    cfg = StorageConfig(data_dir=tmp_path / "OpenRedundancy" / "data", allow_non_f_drive=True)
+    cfg = StorageConfig(data_dir=tmp_path / "OpenRedundancy" / "data")
     cfg.ensure_directories()
     monkeypatch.delenv("OPENREDUNDANCY_LLAMA_CPP_BIN", raising=False)
     monkeypatch.setattr("openredundancy.gguf.shutil.which", lambda _: None)
@@ -123,7 +123,7 @@ def test_run_gguf_offline_and_auto_dispatch(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    cfg = StorageConfig(data_dir=tmp_path / "data", allow_non_f_drive=True)
+    cfg = StorageConfig(data_dir=tmp_path / "data")
     cfg.ensure_directories()
     reg = Registry(cfg.registry_path)
 
@@ -256,7 +256,7 @@ def test_select_release_assets_and_install_runtime(
         _safe_extract_zip(evil_zip, tmp_path / "dest")
 
     # End-to-end mocked install_llama_cpp_runtime.
-    cfg = StorageConfig(data_dir=tmp_path / "data", allow_non_f_drive=True)
+    cfg = StorageConfig(data_dir=tmp_path / "data")
 
     class _FakeResp:
         def raise_for_status(self) -> None:

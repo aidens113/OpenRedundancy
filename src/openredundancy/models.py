@@ -1,4 +1,4 @@
-"""Multi-type Hugging Face model catalog, F:-drive downloader, and strictly offline runner."""
+"""Multi-type Hugging Face model catalog, data-root downloader, and strictly offline runner."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from openredundancy.config import (
     StorageConfig,
     StorageLocationError,
     apply_environment,
-    ensure_f_drive,
+    ensure_within_root,
     sanitize_slug,
 )
 from openredundancy.registry import ModelRecord, Registry, directory_size_bytes, utc_now_iso
@@ -59,7 +59,7 @@ class ModelNotFoundError(LookupError):
 
 
 class ModelOfflineError(RuntimeError):
-    """Raised when an offline model invocation cannot be satisfied from local F: files."""
+    """Raised when an offline model invocation cannot be satisfied from local data-root files."""
 
 
 @dataclass(frozen=True)
@@ -504,7 +504,7 @@ def download_model(
     ignore_patterns: list[str] | tuple[str, ...] | str | None = None,
     notes: str = "",
 ) -> ModelRecord:
-    """Download a Hugging Face model repository onto F: and record it in the Registry."""
+    """Download a Hugging Face model repository into the data root and record it in the Registry."""
     cleaned_repo, catalog_task = resolve_model_repo_id(repo_id)
     if task not in SUPPORTED_TASKS:
         raise ValueError(
@@ -514,7 +514,7 @@ def download_model(
     model_id = sanitize_slug(name if name else cleaned_repo)
     target_dir = config.model_path(model_id)
 
-    # Ensure F: directories and redirect HF/cache env vars BEFORE importing huggingface_hub.
+    # Ensure data-root directories and redirect HF/cache env vars BEFORE importing huggingface_hub.
     config.ensure_directories()
     apply_environment(config, offline=False)
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -723,9 +723,7 @@ def run_model_offline(
             f"Model {identifier!r} is not installed in the local registry."
         )
 
-    model_dir = ensure_f_drive(
-        Path(record.local_path), allow_non_f_drive=config.allow_non_f_drive
-    )
+    model_dir = ensure_within_root(Path(record.local_path), config.data_dir)
     if not model_dir.is_dir():
         raise ModelOfflineError(
             f"Local model directory for {record.id!r} does not exist: {model_dir}"
@@ -973,7 +971,7 @@ def remove_model(
     *,
     delete_files: bool = True,
 ) -> ModelRecord:
-    """Remove a model from the registry and optionally delete its local files on F:."""
+    """Remove a model from the registry and optionally delete its local files in the data root."""
     record = registry.get_model(identifier)
     if record is None:
         raise ModelNotFoundError(
@@ -981,9 +979,7 @@ def remove_model(
         )
 
     if delete_files:
-        local_path = ensure_f_drive(
-            Path(record.local_path), allow_non_f_drive=config.allow_non_f_drive
-        )
+        local_path = ensure_within_root(Path(record.local_path), config.data_dir)
         models_root = config.models_dir.resolve()
         if local_path.exists():
             if local_path == models_root or models_root not in local_path.parents:

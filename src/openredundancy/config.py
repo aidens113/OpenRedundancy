@@ -1,4 +1,4 @@
-"""Storage layout, strict F: drive enforcement, offline env locking, and diagnostics."""
+"""Storage layout, strict data-root containment, offline env locking, and diagnostics."""
 
 from __future__ import annotations
 
@@ -12,8 +12,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-REQUIRED_DRIVE = "F:"
-DEFAULT_DATA_DIR = Path("F:/openmodels/OpenRedundancy/data")
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_DATA_DIR = PROJECT_ROOT / "data"
 
 _OFFLINE_ENV_KEYS = (
     "HF_HUB_OFFLINE",
@@ -33,7 +33,7 @@ _CACHE_ENV_KEYS = (
 
 
 class StorageLocationError(ValueError):
-    """Raised when a configured storage or data path violates the F: drive invariant."""
+    """Raised when a storage path would resolve outside the OpenRedundancy data root."""
 
 
 def sanitize_slug(name: str) -> str:
@@ -51,33 +51,42 @@ def sanitize_slug(name: str) -> str:
     return cleaned
 
 
-def ensure_f_drive(path: Path | str, *, allow_non_f_drive: bool = False) -> Path:
-    """Resolve `path` and mechanically enforce that it resides on the F: drive."""
+def is_within_root(path: Path | str, root: Path | str) -> bool:
+    """Return True when `path` resolves to `root` itself or a location beneath it."""
     resolved = Path(path).expanduser().resolve()
-    if allow_non_f_drive:
-        return resolved
+    resolved_root = Path(root).expanduser().resolve()
+    return resolved == resolved_root or resolved.is_relative_to(resolved_root)
 
-    drive = resolved.drive.upper()
-    if drive != REQUIRED_DRIVE:
+
+def ensure_within_root(path: Path | str, root: Path | str) -> Path:
+    """Resolve `path` and mechanically enforce that it stays inside the data root `root`."""
+    resolved = Path(path).expanduser().resolve()
+    resolved_root = Path(root).expanduser().resolve()
+    if not (resolved == resolved_root or resolved.is_relative_to(resolved_root)):
         raise StorageLocationError(
-            f"All OpenRedundancy data must be installed on the {REQUIRED_DRIVE} drive; "
-            f"got path {str(resolved)!r} (drive {drive or 'none'!r}). "
-            f"Set OPENREDUNDANCY_HOME to a folder on {REQUIRED_DRIVE} (for example "
-            f"{str(DEFAULT_DATA_DIR)!r})."
+            "All OpenRedundancy data must stay inside the data root "
+            f"{str(resolved_root)!r}; got path {str(resolved)!r}. "
+            "Set OPENREDUNDANCY_HOME (or --data-dir) to move the whole data root instead."
         )
     return resolved
 
 
 @dataclass(frozen=True)
 class StorageConfig:
-    """Authoritative F:-drive directory layout for models, knowledge, indexes, and caches."""
+    """Authoritative data-root directory layout for models, knowledge, indexes, and caches."""
 
     data_dir: Path
-    allow_non_f_drive: bool = False
 
     def __post_init__(self) -> None:
-        validated = ensure_f_drive(self.data_dir, allow_non_f_drive=self.allow_non_f_drive)
+        raw = str(self.data_dir).strip()
+        if not raw:
+            raise StorageLocationError("The OpenRedundancy data root cannot be empty.")
+        validated = Path(raw).expanduser().resolve()
         object.__setattr__(self, "data_dir", validated)
+
+    def ensure_inside(self, path: Path | str) -> Path:
+        """Resolve `path` and require it to live inside this config's data root."""
+        return ensure_within_root(path, self.data_dir)
 
     @property
     def models_dir(self) -> Path:
@@ -148,40 +157,33 @@ class StorageConfig:
         )
 
     def ensure_directories(self) -> None:
-        """Create every required storage directory after validating the F: drive rule."""
+        """Create every required storage directory after validating data-root containment."""
         for directory in self.all_directories():
-            ensure_f_drive(directory, allow_non_f_drive=self.allow_non_f_drive)
+            self.ensure_inside(directory)
             directory.mkdir(parents=True, exist_ok=True)
 
     def model_path(self, slug: str) -> Path:
-        target = (self.models_dir / sanitize_slug(slug)).resolve()
-        return ensure_f_drive(target, allow_non_f_drive=self.allow_non_f_drive)
+        return self.ensure_inside(self.models_dir / sanitize_slug(slug))
 
     def knowledge_path(self, source_id: str) -> Path:
-        target = (self.knowledge_dir / sanitize_slug(source_id)).resolve()
-        return ensure_f_drive(target, allow_non_f_drive=self.allow_non_f_drive)
+        return self.ensure_inside(self.knowledge_dir / sanitize_slug(source_id))
 
     def index_path(self, source_id: str) -> Path:
-        target = (self.indexes_dir / f"{sanitize_slug(source_id)}.sqlite").resolve()
-        return ensure_f_drive(target, allow_non_f_drive=self.allow_non_f_drive)
+        return self.ensure_inside(self.indexes_dir / f"{sanitize_slug(source_id)}.sqlite")
 
 
-def load_storage_config(
-    data_dir: Path | str | None = None,
-    *,
-    allow_non_f_drive: bool = False,
-) -> StorageConfig:
+def load_storage_config(data_dir: Path | str | None = None) -> StorageConfig:
     """Resolve StorageConfig from explicit path, OPENREDUNDANCY_HOME, or DEFAULT_DATA_DIR."""
     raw: Path | str
     if data_dir is not None:
         raw = data_dir
     else:
         raw = os.environ.get("OPENREDUNDANCY_HOME") or DEFAULT_DATA_DIR
-    return StorageConfig(data_dir=Path(raw), allow_non_f_drive=allow_non_f_drive)
+    return StorageConfig(data_dir=Path(raw))
 
 
 def apply_environment(config: StorageConfig, *, offline: bool = False) -> dict[str, str]:
-    """Redirect all ML/cache env vars onto the configured F: storage and set offline lock."""
+    """Redirect all ML/cache env vars into the configured data root and set offline lock."""
     env_updates = {
         "OPENREDUNDANCY_HOME": str(config.data_dir),
         "HF_HOME": str(config.hf_home),
@@ -220,8 +222,10 @@ def _probe_module(name: str) -> dict[str, Any]:
 
 
 def run_doctor(config: StorageConfig) -> dict[str, Any]:
-    """Inspect storage drive health, env vars, Python dependencies, and GPU availability."""
-    drive_ok = config.allow_non_f_drive or config.data_dir.drive.upper() == REQUIRED_DRIVE
+    """Inspect data-root health, env vars, Python dependencies, and GPU availability."""
+    storage_ok = config.data_dir.is_absolute() and all(
+        is_within_root(directory, config.data_dir) for directory in config.all_directories()
+    )
     anchor = config.data_dir
     while not anchor.exists() and anchor.parent != anchor:
         anchor = anchor.parent
@@ -257,24 +261,23 @@ def run_doctor(config: StorageConfig) -> dict[str, Any]:
             gpu["error"] = str(exc)
 
     leaked_env: dict[str, str] = {}
-    if not config.allow_non_f_drive:
-        for key in _CACHE_ENV_KEYS:
-            val = os.environ.get(key)
-            if val and Path(val).drive.upper() != REQUIRED_DRIVE:
-                leaked_env[key] = val
+    for key in _CACHE_ENV_KEYS:
+        val = os.environ.get(key)
+        if val and not is_within_root(val, config.data_dir):
+            leaked_env[key] = val
 
     return {
         "python": sys.version.split()[0],
         "executable": sys.executable,
         "data_dir": str(config.data_dir),
-        "drive_ok": drive_ok,
+        "storage_ok": storage_ok,
         "data_dir_exists": config.data_dir.exists(),
         "disk": disk,
         "packages": packages,
         "gpu": gpu,
         "leaked_env": leaked_env,
         "ok": bool(
-            drive_ok
+            storage_ok
             and not leaked_env
             and packages["huggingface_hub"]["installed"]
             and packages["transformers"]["installed"]

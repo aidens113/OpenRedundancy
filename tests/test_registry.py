@@ -153,3 +153,60 @@ def test_directory_size_bytes(tmp_path: Path) -> None:
     (folder / "a.bin").write_bytes(b"abcd")
     (folder / "sub" / "b.bin").write_bytes(b"123456")
     assert directory_size_bytes(folder) == 10
+
+
+def test_registry_stores_relative_paths_and_resolves_them(tmp_path: Path) -> None:
+    root = tmp_path / "data"
+    reg = Registry(root / "registry.json")
+    model_dir = root / "models" / "org--m"
+    reg.upsert_model(
+        ModelRecord(id="org--m", repo_id="org/m", task="text-generation", local_path=str(model_dir))
+    )
+    raw = json.loads((root / "registry.json").read_text(encoding="utf-8"))
+    assert raw["models"]["org--m"]["local_path"] == "models/org--m"
+    loaded = reg.get_model("org--m")
+    assert loaded is not None
+    assert Path(loaded.local_path) == model_dir.resolve()
+
+
+def test_registry_rebases_legacy_absolute_paths_from_another_drive(tmp_path: Path) -> None:
+    root = tmp_path / "data"
+    (root / "models" / "org--m").mkdir(parents=True)
+    legacy = {
+        "schema_version": 1,
+        "models": {
+            "org--m": {
+                "id": "org--m",
+                "repo_id": "org/m",
+                "task": "text-generation",
+                "local_path": "Q:\\old\\place\\data\\models\\org--m",
+            }
+        },
+        "knowledge": {
+            "wiki": {
+                "id": "wiki",
+                "kind": "wikipedia",
+                "title": "Wiki",
+                "source_uri": "https://example.invalid/wiki.xml.bz2",
+                "local_path": "Q:\\old\\place\\data\\knowledge\\wiki",
+                "index_path": "Q:\\old\\place\\data\\indexes\\wiki.sqlite",
+            }
+        },
+    }
+    (root / "registry.json").write_text(json.dumps(legacy), encoding="utf-8")
+    reg = Registry(root / "registry.json")
+
+    model = reg.get_model("org--m")
+    assert model is not None
+    assert Path(model.local_path) == root.resolve() / "models" / "org--m"
+    knowledge = reg.get_knowledge("wiki")
+    assert knowledge is not None
+    assert Path(knowledge.local_path) == root.resolve() / "knowledge" / "wiki"
+    assert Path(str(knowledge.index_path)) == root.resolve() / "indexes" / "wiki.sqlite"
+
+    # Any write migrates the file to relative, drive-free paths.
+    reg.upsert_knowledge(knowledge)
+    raw = json.loads((root / "registry.json").read_text(encoding="utf-8"))
+    assert raw["schema_version"] == SCHEMA_VERSION
+    assert raw["models"]["org--m"]["local_path"] == "models/org--m"
+    assert raw["knowledge"]["wiki"]["index_path"] == "indexes/wiki.sqlite"

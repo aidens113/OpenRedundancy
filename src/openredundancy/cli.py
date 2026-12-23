@@ -60,20 +60,20 @@ app = typer.Typer(
     name="openredundancy",
     help=(
         "Offline emergency-preparedness AI models (Hugging Face transformers) "
-        "and local knowledge (Wikipedia/FTS5) CLI strictly stored on F:."
+        "and local knowledge (Wikipedia/FTS5) CLI strictly stored in the local data root."
     ),
     no_args_is_help=True,
 )
 models_app = typer.Typer(
-    help="Download Hugging Face models onto F: and run them strictly offline.",
+    help="Download Hugging Face models into the data root and run them strictly offline.",
     no_args_is_help=True,
 )
 knowledge_app = typer.Typer(
-    help="Download, ingest, index, and search offline Wikipedia and local knowledge on F:.",
+    help="Download, ingest, index, and search offline Wikipedia and local knowledge.",
     no_args_is_help=True,
 )
 runtime_app = typer.Typer(
-    help="Inspect or install offline inference runtimes (llama.cpp for GGUF) onto F:.",
+    help="Inspect or install offline inference runtimes (llama.cpp for GGUF) into the data root.",
     no_args_is_help=True,
 )
 app.add_typer(models_app, name="models")
@@ -119,7 +119,7 @@ def _root_callback(
     data_dir: Path | None = typer.Option(
         None,
         "--data-dir",
-        help="Override storage root (must reside on the F: drive).",
+        help="Override storage root (all models, caches, and indexes live under it).",
     ),
     version: bool = typer.Option(
         False,
@@ -138,7 +138,7 @@ def _root_callback(
 
 @app.command("status")
 def status_cmd(ctx: typer.Context) -> None:
-    """Show F:-drive storage location, free space, and installed offline inventory."""
+    """Show data-root storage location, free space, and installed offline inventory."""
     config, registry = _resolve_context(ctx)
     doctor_info = run_doctor(config)
     models = registry.list_models()
@@ -152,7 +152,7 @@ def status_cmd(ctx: typer.Context) -> None:
     table.add_column("Field", style="bold cyan")
     table.add_column("Value")
     table.add_row("Data root", str(config.data_dir))
-    table.add_row("F: drive valid", "yes" if doctor_info["drive_ok"] else "NO")
+    table.add_row("Storage root valid", "yes" if doctor_info["storage_ok"] else "NO")
     free_gb = doctor_info["disk"].get("free_gb")
     total_gb = doctor_info["disk"].get("total_gb")
     if free_gb is not None and total_gb is not None:
@@ -174,7 +174,7 @@ def status_cmd(ctx: typer.Context) -> None:
 
 @app.command("doctor")
 def doctor_cmd(ctx: typer.Context) -> None:
-    """Verify F: drive enforcement, caches, Python packages, and GPU readiness."""
+    """Verify data-root enforcement, caches, Python packages, and GPU readiness."""
     config, _ = _resolve_context(ctx)
     report = run_doctor(config)
 
@@ -185,8 +185,8 @@ def doctor_cmd(ctx: typer.Context) -> None:
 
     table.add_row("Python", "[green]OK[/green]", f"{report['python']} ({report['executable']})")
     table.add_row(
-        "F: drive root",
-        "[green]OK[/green]" if report["drive_ok"] else "[red]FAIL[/red]",
+        "Storage root",
+        "[green]OK[/green]" if report["storage_ok"] else "[red]FAIL[/red]",
         str(report["data_dir"]),
     )
     disk = report["disk"]
@@ -202,9 +202,11 @@ def doctor_cmd(ctx: typer.Context) -> None:
     leaked = report["leaked_env"]
     if leaked:
         details = ", ".join(f"{k}={v}" for k, v in leaked.items())
-        table.add_row("Cache env vars", "[red]LEAKED OFF F:[/red]", details)
+        table.add_row("Cache env vars", "[red]LEAKED OUTSIDE DATA ROOT[/red]", details)
     else:
-        table.add_row("Cache env vars", "[green]OK[/green]", "No cache vars pointing off F:")
+        table.add_row(
+            "Cache env vars", "[green]OK[/green]", "No cache vars pointing outside the data root"
+        )
 
     for pkg_name, pkg_info in report["packages"].items():
         if pkg_info["installed"]:
@@ -324,7 +326,7 @@ def ask_cmd(
         False, "--cpu-moe", help="Keep MoE experts in CPU RAM so attention/KV stay on GPU."
     ),
 ) -> None:
-    """Search offline knowledge bases on F: and answer using a local Hugging Face or GGUF model."""
+    """Search offline knowledge bases and answer using a local Hugging Face or GGUF model."""
     config, registry = _resolve_context(ctx)
     hits: list[dict[str, Any]] = []
     if top_k > 0:
@@ -542,7 +544,7 @@ def models_download_cmd(
     token: str | None = typer.Option(None, "--token", envvar="HF_TOKEN", help="Optional HF token."),
     notes: str = typer.Option("", "--notes", help="Optional notes stored in registry."),
 ) -> None:
-    """Download any Hugging Face model snapshot online strictly into F: storage."""
+    """Download any Hugging Face model snapshot online strictly into the data root."""
     config, registry = _resolve_context(ctx)
     try:
         resolved_repo, _ = resolve_model_repo_id(repo_id)
@@ -577,7 +579,7 @@ def models_download_cmd(
 
 @models_app.command("list")
 def models_list_cmd(ctx: typer.Context) -> None:
-    """List locally installed models stored on F:."""
+    """List locally installed models stored in the data root."""
     _, registry = _resolve_context(ctx)
     records = registry.list_models()
     if not records:
@@ -586,7 +588,7 @@ def models_list_cmd(ctx: typer.Context) -> None:
         )
         return
 
-    table = Table(title="Installed Offline Models (F:)")
+    table = Table(title="Installed Offline Models")
     table.add_column("ID", style="bold cyan", no_wrap=True)
     table.add_column("Repo ID")
     table.add_column("Task", style="green")
@@ -602,7 +604,7 @@ def models_info_cmd(
     ctx: typer.Context,
     identifier: str = typer.Argument(..., help="Model ID or Hugging Face repo ID."),
 ) -> None:
-    """Show metadata and local F: path for an installed model."""
+    """Show metadata and local path for an installed model."""
     _, registry = _resolve_context(ctx)
     record = registry.get_model(identifier)
     if record is None:
@@ -670,7 +672,7 @@ def models_run_cmd(
         False, "--cpu-moe", help="Keep MoE experts in CPU RAM so attention/KV stay on GPU."
     ),
 ) -> None:
-    """Run an installed Hugging Face or GGUF model strictly offline from F:."""
+    """Run an installed Hugging Face or GGUF model strictly offline from the data root."""
     config, registry = _resolve_context(ctx)
 
     contexts: list[dict[str, str]] | None = None
@@ -795,10 +797,10 @@ def models_remove_cmd(
     ctx: typer.Context,
     identifier: str = typer.Argument(..., help="Installed model ID or repo ID."),
     keep_files: bool = typer.Option(
-        False, "--keep-files", help="Unregister model without deleting files on F:."
+        False, "--keep-files", help="Unregister model without deleting files in the data root."
     ),
 ) -> None:
-    """Remove an installed model from the registry (and optionally delete F: files)."""
+    """Remove an installed model from the registry (and optionally delete data-root files)."""
     config, registry = _resolve_context(ctx)
     try:
         removed = remove_model(config, registry, identifier, delete_files=not keep_files)
@@ -842,10 +844,10 @@ def knowledge_download_wikipedia_cmd(
         None, "--max-articles", min=1, help="Optional cap on indexed articles (for quick testing)."
     ),
     no_index: bool = typer.Option(
-        False, "--no-index", help="Download archive to F: without building the FTS5 index yet."
+        False, "--no-index", help="Download the archive without building the FTS5 index yet."
     ),
 ) -> None:
-    """Download a Wikipedia XML.bz2 dump to F: and build an offline SQLite FTS5 index."""
+    """Download a Wikipedia XML.bz2 dump to the data root and build an offline SQLite FTS5 index."""
     config, registry = _resolve_context(ctx)
     with Progress(
         TextColumn("[bold blue]{task.description}"),
@@ -883,12 +885,12 @@ def knowledge_download_wikipedia_cmd(
 def knowledge_download_url_cmd(
     ctx: typer.Context,
     source_id: str = typer.Argument(..., help="Local source ID (e.g. wikimed-zim or manual)."),
-    url: str = typer.Argument(..., help="HTTP/HTTPS URL to download onto F:."),
+    url: str = typer.Argument(..., help="HTTP/HTTPS URL to download into the data root."),
     title: str | None = typer.Option(None, "--title", help="Human-readable title."),
     index: bool = typer.Option(False, "--index", help="Also build an FTS5 index after download."),
     max_articles: int | None = typer.Option(None, "--max-articles", min=1),
 ) -> None:
-    """Download an archive or document URL to F: with resume and SHA-256 verification."""
+    """Download an archive or document URL to the data root with resume and SHA-256 verification."""
     config, registry = _resolve_context(ctx)
     with Progress(
         TextColumn("[bold blue]{task.description}"),
@@ -931,7 +933,7 @@ def knowledge_ingest_cmd(
     title: str | None = typer.Option(None, "--title", help="Human-readable title."),
     max_articles: int | None = typer.Option(None, "--max-articles", min=1),
     copy: bool = typer.Option(
-        False, "--copy", help="Copy raw files into F: OpenRedundancy managed storage."
+        False, "--copy", help="Copy raw files into OpenRedundancy managed storage."
     ),
 ) -> None:
     """Ingest local docs (Markdown, TXT, HTML, JSONL, CSV, Wikipedia XML/bz2) into offline FTS5."""
@@ -958,7 +960,7 @@ def knowledge_ingest_cmd(
 
 @knowledge_app.command("list")
 def knowledge_list_cmd(ctx: typer.Context) -> None:
-    """List installed offline knowledge bases on F:."""
+    """List installed offline knowledge bases in the data root."""
     _, registry = _resolve_context(ctx)
     records = registry.list_knowledge()
     if not records:
@@ -967,7 +969,7 @@ def knowledge_list_cmd(ctx: typer.Context) -> None:
         )
         return
 
-    table = Table(title="Installed Offline Knowledge Sources (F:)")
+    table = Table(title="Installed Offline Knowledge Sources")
     table.add_column("ID", style="bold cyan", no_wrap=True)
     table.add_column("Title")
     table.add_column("Kind", style="green")
@@ -993,7 +995,7 @@ def knowledge_search_cmd(
     source: str | None = typer.Option(None, "--source", "-s", help="Limit to one source ID."),
     limit: int = typer.Option(5, "--limit", "-n", min=1),
 ) -> None:
-    """Search offline SQLite FTS5 knowledge indexes on F:."""
+    """Search offline SQLite FTS5 knowledge indexes in the data root."""
     config, registry = _resolve_context(ctx)
     try:
         hits = search_knowledge(config, registry, query, source_id=source, limit=limit)
@@ -1026,7 +1028,7 @@ def knowledge_read_cmd(
     source_id: str = typer.Argument(..., help="Installed knowledge source ID."),
     doc_identifier: str = typer.Argument(..., help="Document key or article title."),
 ) -> None:
-    """Read a full article from an offline knowledge base on F:."""
+    """Read a full article from an offline knowledge base in the data root."""
     config, registry = _resolve_context(ctx)
     try:
         doc = get_document(config, registry, source_id, doc_identifier)
@@ -1052,7 +1054,7 @@ def knowledge_remove_cmd(
     ctx: typer.Context,
     source_id: str = typer.Argument(..., help="Knowledge source ID to remove."),
     keep_files: bool = typer.Option(
-        False, "--keep-files", help="Unregister without deleting managed F: files or index."
+        False, "--keep-files", help="Unregister without deleting managed data-root files or index."
     ),
 ) -> None:
     """Remove a knowledge source from the registry (and optionally delete managed files)."""
@@ -1101,10 +1103,10 @@ def runtime_install_llama_cpp_cmd(
         "all",
         "--backend",
         "-b",
-        help="Backend(s) to install on F:: 'all' (cuda+vulkan+cpu), 'cuda', 'vulkan', or 'cpu'.",
+        help="Backend(s) to install: 'all' (cuda+vulkan+cpu), 'cuda', 'vulkan', or 'cpu'.",
     ),
 ) -> None:
-    """Download and extract official prebuilt llama.cpp binaries strictly onto F:."""
+    """Download and extract official prebuilt llama.cpp binaries strictly into the data root."""
     config, _ = _resolve_context(ctx)
     with Progress(
         TextColumn("[bold blue]{task.description}"),

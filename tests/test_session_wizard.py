@@ -48,7 +48,7 @@ def test_gguf_server_session_loads_once_streams_and_unloads_cleanly(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    cfg = StorageConfig(data_dir=tmp_path / "data", allow_non_f_drive=True)
+    cfg = StorageConfig(data_dir=tmp_path / "data")
     cfg.ensure_directories()
     model_dir = cfg.model_path("demo-gguf")
     model_dir.mkdir(parents=True, exist_ok=True)
@@ -179,7 +179,7 @@ def test_transformers_session_reuses_loaded_pipeline_and_unloads(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    cfg = StorageConfig(data_dir=tmp_path / "data", allow_non_f_drive=True)
+    cfg = StorageConfig(data_dir=tmp_path / "data")
     cfg.ensure_directories()
     reg = Registry(cfg.registry_path)
 
@@ -301,7 +301,7 @@ def test_offline_wizard_load_chat_rag_unload_and_exit_cleanup(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    cfg = StorageConfig(data_dir=tmp_path / "data", allow_non_f_drive=True)
+    cfg = StorageConfig(data_dir=tmp_path / "data")
     cfg.ensure_directories()
     reg = Registry(cfg.registry_path)
 
@@ -368,7 +368,7 @@ def test_offline_wizard_unloads_automatically_on_keyboard_interrupt(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    cfg = StorageConfig(data_dir=tmp_path / "data", allow_non_f_drive=True)
+    cfg = StorageConfig(data_dir=tmp_path / "data")
     cfg.ensure_directories()
     reg = Registry(cfg.registry_path)
 

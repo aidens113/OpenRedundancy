@@ -25,7 +25,7 @@ from bs4 import BeautifulSoup
 from openredundancy.config import (
     StorageConfig,
     apply_environment,
-    ensure_f_drive,
+    ensure_within_root,
     sanitize_slug,
 )
 from openredundancy.registry import (
@@ -836,7 +836,7 @@ def download_wikipedia(
     index: bool = True,
     progress_cb: ProgressCallback | None = None,
 ) -> KnowledgeRecord:
-    """Download a Wikipedia XML bz2 dump onto F: and optionally build its SQLite FTS5 index."""
+    """Download a Wikipedia XML bz2 dump into the data root and optionally build its FTS5 index."""
     edition_key = edition.strip().lower()
     if edition_key not in WIKIPEDIA_EDITIONS:
         supported = ", ".join(sorted(WIKIPEDIA_EDITIONS))
@@ -853,7 +853,7 @@ def download_wikipedia(
     source_dir.mkdir(parents=True, exist_ok=True)
 
     filename = _filename_from_url(url, f"{resolved_id}.xml.bz2")
-    dest = ensure_f_drive(source_dir / filename, allow_non_f_drive=config.allow_non_f_drive)
+    dest = ensure_within_root(source_dir / filename, config.data_dir)
     downloaded_path, sha256 = download_file(url, dest, progress_cb=progress_cb)
 
     index_path_str: str | None = None
@@ -900,7 +900,7 @@ def download_url_source(
     max_articles: int | None = None,
     progress_cb: ProgressCallback | None = None,
 ) -> KnowledgeRecord:
-    """Download an arbitrary reference URL onto F: and optionally build an FTS5 index."""
+    """Download an arbitrary reference URL into the data root and optionally build an FTS5 index."""
     config.ensure_directories()
     apply_environment(config, offline=False)
 
@@ -909,7 +909,7 @@ def download_url_source(
     source_dir.mkdir(parents=True, exist_ok=True)
 
     filename = _filename_from_url(url, f"{resolved_id}.dat")
-    dest = ensure_f_drive(source_dir / filename, allow_non_f_drive=config.allow_non_f_drive)
+    dest = ensure_within_root(source_dir / filename, config.data_dir)
     downloaded_path, sha256 = download_file(url, dest, progress_cb=progress_cb)
 
     lower_name = downloaded_path.name.lower()
@@ -1230,7 +1230,7 @@ def ingest_local_path(
     max_articles: int | None = None,
     copy_to_storage: bool = False,
 ) -> KnowledgeRecord:
-    """Ingest a local file or folder into a strictly offline SQLite FTS5 index on F:."""
+    """Ingest a local file or folder into a strictly offline SQLite FTS5 index in the data root."""
     apply_environment(config, offline=True)
     config.ensure_directories()
 
@@ -1298,7 +1298,7 @@ def remove_knowledge(
     *,
     delete_files: bool = True,
 ) -> KnowledgeRecord:
-    """Remove a knowledge source from the registry and optionally delete managed F: files."""
+    """Remove a knowledge source from the registry and optionally delete managed data-root files."""
     existing = registry.get_knowledge(source_id)
     if existing is None:
         raise KnowledgeNotFoundError(f"Knowledge source not found: {source_id!r}")

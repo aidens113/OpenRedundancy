@@ -5,37 +5,41 @@ Offline emergency-preparedness AI and knowledge platform powered by Python, Hugg
 
 Use the `openredundancy` (or `ored`) CLI while online to download open-source Hugging Face
 models of many types and reference knowledge archives (Wikipedia dumps, web archives, Hugging
-Face datasets, and local document libraries) strictly onto your **`F:` drive**, then run local
+Face datasets, and local document libraries) into a single local **data root** (default:
+`data\` inside the repository), then run local
 inference, chat, full-text search, and grounded Q&A **100% offline**.
 
 ## Key Guarantees
 
-- **Strict `F:` drive storage**: Every model weight, Hugging Face cache (`HF_HOME`), PyTorch
-  cache, pip cache, Wikipedia dump, and SQLite FTS5 index is forced onto `F:` (default:
-  `F:\openmodels\OpenRedundancy\data`). Attempting to configure a non-`F:` data directory fails
-  immediately with `StorageLocationError`.
+- **Single data root**: Every model weight, Hugging Face cache (`HF_HOME`), PyTorch
+  cache, pip cache, Wikipedia dump, and SQLite FTS5 index lives under one data root (default:
+  `<repo>\data`; override with the `OPENREDUNDANCY_HOME` environment variable or `--data-dir`).
+  Any managed path that would resolve outside the data root fails immediately with
+  `StorageLocationError`, and `doctor` flags cache variables pointing outside it.
 - **Hard offline lock**: All offline inference and search commands lock `HF_HUB_OFFLINE=1`,
   `TRANSFORMERS_OFFLINE=1`, `HF_DATASETS_OFFLINE=1`, and pass `local_files_only=True`.
 - **Multi-type Hugging Face & GGUF models**: Supports **any** Hugging Face repository (`org/model`,
   full `huggingface.co` URL, or catalog short key) across both Hugging Face `transformers`
   (`safetensors`: causal LLMs, vision-language `image-text-to-text`, seq2seq, summarization,
   translation, QA, embeddings, Whisper ASR, classification) **and** `.gguf` quantized models
-  (including multi-quant repos and split shards) via `llama.cpp` on `F:`.
+  (including multi-quant repos and split shards) via `llama.cpp` in the data root.
 - **Offline knowledge & RAG**: Streams MediaWiki `.xml` / `.xml.bz2` Wikipedia dumps, local
   Markdown/TXT/HTML/JSONL/CSV libraries, downloaded archives, or HF datasets into portable
   SQLite FTS5 full-text indexes that can be searched standalone or fed into local models via
   `openredundancy ask`.
 
-## Setup (on `F:`)
+## Setup
+
+Run from the repository root:
 
 ```powershell
-# Ensure pip cache and venv stay on F:
-$env:PIP_CACHE_DIR = "F:\openmodels\OpenRedundancy\data\cache\pip"
-python -m venv --system-site-packages F:\openmodels\OpenRedundancy\.venv
-F:\openmodels\OpenRedundancy\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+# Keep the pip cache inside the data root
+$env:PIP_CACHE_DIR = "$PWD\data\cache\pip"
+python -m venv --system-site-packages .venv
+.venv\Scripts\python.exe -m pip install -e ".[dev]"
 ```
 
-Verify your environment and `F:` drive configuration:
+Verify your environment and data-root configuration:
 
 ```powershell
 .venv\Scripts\openredundancy.exe doctor
@@ -44,7 +48,7 @@ Verify your environment and `F:` drive configuration:
 
 ## CLI Quick Reference
 
-### Online Downloads (require internet, install strictly to `F:`)
+### Online Downloads (require internet, install strictly into the data root)
 
 ```powershell
 # Browse curated modern models or search all of Hugging Face Hub live
@@ -66,11 +70,11 @@ openredundancy models download BAAI/bge-m3 --task feature-extraction
 openredundancy knowledge download-wikipedia --edition simple
 openredundancy knowledge download-wikipedia --edition en
 
-# Download any archive URL (e.g., Kiwix ZIM, manual, dataset) to F:
+# Download any archive URL (e.g., Kiwix ZIM, manual, dataset) into the data root
 openredundancy knowledge download-url survival-manual https://example.org/manual.txt --index
 
 # Ingest local files/folders (Markdown, TXT, HTML, JSONL, CSV, Wikipedia XML/bz2)
-openredundancy knowledge ingest local-notes F:\notes --title "Local Survival Notes"
+openredundancy knowledge ingest local-notes .\notes --title "Local Survival Notes"
 ```
 
 ### Offline Usage (zero internet required)
@@ -84,7 +88,7 @@ openredundancy knowledge list
 openredundancy knowledge search "water purification boiling"
 openredundancy knowledge read simplewiki "Water purification"
 
-# Install portable llama.cpp runtimes onto F: (all = cuda + vulkan + cpu for any PC!)
+# Install portable llama.cpp runtimes into the data root (all = cuda + vulkan + cpu for any PC!)
 openredundancy runtime install-llama-cpp --backend all
 openredundancy runtime status
 
@@ -98,7 +102,7 @@ openredundancy models chat miaomiao1233--qwen4-35b-a3b-uncensored-q8-gguf --kb w
 # One-shot offline commands (loads model for a single command and exits)
 openredundancy models run qwen--qwen3-4b --prompt "How do I purify water without power?"
 openredundancy models run miaomiao1233--qwen4-35b-a3b-uncensored-q8-gguf --gguf UD-Q4_K_XL --prompt "Explain water boiling"
-openredundancy models run qwen--qwen3-vl-4b-instruct --image F:\diagram.png --prompt "Explain this circuit"
+openredundancy models run qwen--qwen3-vl-4b-instruct --image .\diagram.png --prompt "Explain this circuit"
 openredundancy ask qwen--qwen3-4b "How do I purify water without power?" --kb wikipedia-simple
 ```
 

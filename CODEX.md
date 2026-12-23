@@ -10,8 +10,8 @@ Medium visual/writing work. Honor user selections and runtime availability. Do n
 the model table here; keep project-specific overrides below. GPT-6.1 Sol Max is the ceiling;
 never use Astra, including for fallbacks or review.
 
-- Run Python checks through `.venv/Scripts/python.exe` on `F:`; never install models, datasets,
-  or caches outside `F:`.
+- Run Python checks through `.venv/Scripts/python.exe` in the repository; never install models,
+  datasets, or caches outside the data root (default `data\`, override `OPENREDUNDANCY_HOME`).
 - Project-local MeritPrompts tools are available at `tools/merit/branch.mjs` and
   `tools/merit/working-docs-audit.mjs`.
 - Read relevant global lessons explicitly under `D:/MeritClaude/lessons/global/`; Claude's

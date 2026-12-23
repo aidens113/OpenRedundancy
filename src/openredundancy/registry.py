@@ -11,7 +11,12 @@ from typing import Any
 
 from openredundancy.config import sanitize_slug
 
-SCHEMA_VERSION = 1
+# Schema 2: local_path / index_path are stored relative to the data root (the registry's
+# folder). Schema 1 stored absolute paths; those are rebased on load.
+SCHEMA_VERSION = 2
+
+_PATH_FIELDS = ("local_path", "index_path")
+_DATA_ROOT_TOP_LEVEL = ("models", "knowledge", "indexes", "bin", "cache", "tmp")
 
 
 def utc_now_iso() -> str:
@@ -37,7 +42,7 @@ def directory_size_bytes(path: Path) -> int:
 
 @dataclass
 class ModelRecord:
-    """Metadata for a locally downloaded Hugging Face model stored on F:."""
+    """Metadata for a locally downloaded Hugging Face model stored in the data root."""
 
     id: str
     repo_id: str
@@ -69,7 +74,7 @@ class ModelRecord:
 
 @dataclass
 class KnowledgeRecord:
-    """Metadata for a locally stored and optionally FTS5-indexed knowledge source on F:."""
+    """Metadata for a locally stored, optionally FTS5-indexed knowledge source in the data root."""
 
     id: str
     kind: str
@@ -112,22 +117,70 @@ class Registry:
     def _empty_state(self) -> dict[str, Any]:
         return {"schema_version": SCHEMA_VERSION, "models": {}, "knowledge": {}}
 
+    @property
+    def data_root(self) -> Path:
+        """The data root that relative registry paths are anchored to (registry's folder)."""
+        return self.path.parent.resolve()
+
+    def _to_absolute(self, value: str) -> str:
+        """Resolve a stored path against the data root, rebasing legacy absolute paths."""
+        raw = Path(value)
+        if not raw.is_absolute():
+            return str((self.data_root / raw).resolve())
+        if raw.exists():
+            return str(raw)
+        # Legacy absolute path from a moved or re-lettered data root: keep the part from the
+        # first top-level data-root folder onward and anchor it to the current data root.
+        parts = raw.parts
+        for index, part in enumerate(parts):
+            if part.lower() in _DATA_ROOT_TOP_LEVEL:
+                return str(self.data_root.joinpath(*parts[index:]))
+        return str(raw)
+
+    def _to_stored(self, value: str) -> str:
+        """Store paths inside the data root relative to it (POSIX separators)."""
+        raw = Path(value)
+        if not raw.is_absolute():
+            return raw.as_posix()
+        try:
+            return raw.resolve().relative_to(self.data_root).as_posix()
+        except ValueError:
+            return str(raw)
+
+    def _convert_paths(self, state: dict[str, Any], convert: Any) -> dict[str, Any]:
+        converted = {
+            "schema_version": state["schema_version"],
+            "models": {},
+            "knowledge": {},
+        }
+        for section in ("models", "knowledge"):
+            for key, item in state[section].items():
+                entry = dict(item)
+                for field_name in _PATH_FIELDS:
+                    if entry.get(field_name):
+                        entry[field_name] = convert(str(entry[field_name]))
+                converted[section][key] = entry
+        return converted
+
     def _load(self) -> dict[str, Any]:
         if not self.path.exists():
             return self._empty_state()
         raw = json.loads(self.path.read_text(encoding="utf-8"))
         if not isinstance(raw, dict):
             return self._empty_state()
-        return {
+        state = {
             "schema_version": int(raw.get("schema_version", SCHEMA_VERSION)),
             "models": dict(raw.get("models", {})),
             "knowledge": dict(raw.get("knowledge", {})),
         }
+        return self._convert_paths(state, self._to_absolute)
 
     def _save(self, state: dict[str, Any]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        stored = self._convert_paths(state, self._to_stored)
+        stored["schema_version"] = SCHEMA_VERSION
         tmp_path = self.path.with_name(f"{self.path.name}.{os.getpid()}.tmp")
-        tmp_path.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        tmp_path.write_text(json.dumps(stored, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         os.replace(tmp_path, self.path)
 
     # --- Models ----------------------------------------------------------------

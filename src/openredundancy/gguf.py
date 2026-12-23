@@ -1,4 +1,4 @@
-"""Offline GGUF model discovery, llama.cpp runtime management, and local execution on F:."""
+"""Offline GGUF model discovery, llama.cpp runtime management, and local execution."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from typing import Any
 
 import requests
 
-from openredundancy.config import StorageConfig, apply_environment, ensure_f_drive
+from openredundancy.config import StorageConfig, apply_environment, ensure_within_root
 from openredundancy.registry import ModelRecord
 
 ProgressCallback = Callable[[int, int | None], None]
@@ -287,7 +287,7 @@ def _search_dirs_for_llama_cpp(
     if config.llama_cpp_dir not in dirs:
         dirs.append(config.llama_cpp_dir)
 
-    # Check sibling llama.cpp build folders on F: (including parent dir ..\llama.cpp).
+    # Check sibling llama.cpp build folders in the data root (including parent dir ..\llama.cpp).
     sibling_base = config.data_dir.parent.parent / "llama.cpp"
     for candidate in (
         sibling_base / "build" / "bin" / "Release",
@@ -475,7 +475,7 @@ def install_llama_cpp_runtime(
     backend: str = "all",
     progress_cb: ProgressCallback | None = None,
 ) -> dict[str, Any]:
-    """Download and extract prebuilt Windows llama.cpp binaries strictly onto F:.
+    """Download and extract prebuilt Windows llama.cpp binaries strictly into the data root.
 
     `backend` may be `"cuda"`, `"vulkan"`, `"cpu"`, or `"all"` (installs all three side-by-side
     under `data/bin/llama.cpp/{cuda,vulkan,cpu}/` for plug-and-play portability across machines).
@@ -512,10 +512,7 @@ def install_llama_cpp_runtime(
 
     installed_results: list[dict[str, Any]] = []
     for target_backend in backends_to_install:
-        install_dir = ensure_f_drive(
-            config.llama_cpp_dir / target_backend,
-            allow_non_f_drive=config.allow_non_f_drive,
-        )
+        install_dir = ensure_within_root(config.llama_cpp_dir / target_backend, config.data_dir)
         install_dir.mkdir(parents=True, exist_ok=True)
         tag, assets = _select_release_assets(releases, target_backend)
 
@@ -525,9 +522,7 @@ def install_llama_cpp_runtime(
             name = str(asset["name"])
             url = str(asset["browser_download_url"])
             asset_names.append(name)
-            zip_dest = ensure_f_drive(
-                config.tmp_dir / name, allow_non_f_drive=config.allow_non_f_drive
-            )
+            zip_dest = ensure_within_root(config.tmp_dir / name, config.data_dir)
             try:
                 downloaded, _ = download_file(url, zip_dest, progress_cb=progress_cb)
                 extracted_total += _safe_extract_zip(downloaded, install_dir)
@@ -663,19 +658,17 @@ def run_gguf_offline(
     flash_attn: bool = True,
     binary_override: Path | None = None,
 ) -> dict[str, Any]:
-    """Run a locally downloaded GGUF model strictly offline via llama.cpp on F:."""
+    """Run a locally downloaded GGUF model strictly offline via llama.cpp in the data root."""
     apply_environment(config, offline=True)
     config.ensure_directories()
 
-    model_dir = ensure_f_drive(
-        Path(record.local_path), allow_non_f_drive=config.allow_non_f_drive
-    )
+    model_dir = ensure_within_root(Path(record.local_path), config.data_dir)
     if not model_dir.is_dir():
         raise GgufError(f"Local GGUF model directory does not exist: {model_dir}")
 
     available = discover_gguf_models(model_dir)
     selected = select_gguf_file(model_dir, gguf_file)
-    gguf_path = ensure_f_drive(selected.entry_path, allow_non_f_drive=config.allow_non_f_drive)
+    gguf_path = ensure_within_root(selected.entry_path, config.data_dir)
 
     resolved_ngl = _resolve_gpu_layers(gpu_layers)
     prefer_cpu = resolved_ngl == "0"
@@ -685,7 +678,7 @@ def run_gguf_offline(
     if binary is None or not binary.is_file():
         raise GgufRuntimeNotFoundError(
             "No local llama.cpp executable found to run GGUF models offline. "
-            "Install prebuilt binaries onto F: with:\n"
+            "Install prebuilt binaries into the data root with:\n"
             "  openredundancy runtime install-llama-cpp --backend cuda\n"
             "(or --backend vulkan / --backend cpu), or set OPENREDUNDANCY_LLAMA_CPP_BIN."
         )
@@ -710,7 +703,7 @@ def run_gguf_offline(
 
     is_completion_binary = binary.stem.lower() == "llama-completion"
 
-    # Stage prompt in a temp file on F: to avoid Windows command-line length limits on RAG prompts.
+    # Stage prompt in a data-root temp file to avoid Windows command-line length limits on RAG.
     prompt_file_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(
