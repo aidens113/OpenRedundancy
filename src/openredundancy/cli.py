@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import Any
 
@@ -572,9 +573,29 @@ def models_download_cmd(
         console=console,
     ) as progress:
         task_id = progress.add_task(resolved_repo, total=None)
+        # Rich draws nothing live when stdout is not a terminal (logs, pipes, schedulers), so
+        # emit a plain progress line at most every 15 seconds there instead.
+        plain_state = {"last": 0.0, "start": time.monotonic()}
 
         def _on_progress(downloaded: int, total: int | None) -> None:
             progress.update(task_id, completed=downloaded, total=total)
+            if console.is_terminal:
+                return
+            now = time.monotonic()
+            finished = total is not None and downloaded >= total
+            if now - plain_state["last"] < 15 and not finished:
+                return
+            plain_state["last"] = now
+            elapsed = max(now - plain_state["start"], 1e-6)
+            rate = downloaded / elapsed
+            line = f"  {downloaded / 1024**3:.1f} GB"
+            if total:
+                eta = (total - downloaded) / rate if rate > 0 else 0
+                line += (
+                    f" / {total / 1024**3:.1f} GB ({downloaded * 100 / total:.0f}%),"
+                    f" {rate / 1024**2:.1f} MB/s, ETA {int(eta // 60)}m{int(eta % 60):02d}s"
+                )
+            print(line, flush=True)
 
         try:
             record = download_model(
