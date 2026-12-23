@@ -6,22 +6,25 @@
 Python around Hugging Face `transformers` and SQLite FTS5. While internet connectivity is
 available, the CLI downloads open-source models of many types and reference knowledge archives
 (Wikipedia dumps, web/Kiwix archives, Hugging Face datasets, and local document collections)
-onto the `F:` drive. When internet connectivity is degraded or unavailable, the exact same CLI
-operates 100% offline against the local `F:` drive store.
+into a single local data root. When internet connectivity is degraded or unavailable, the exact
+same CLI operates 100% offline against that local store.
 
-## Strict `F:` Drive Storage Layout
+## Data-Root Storage Layout
 
 Every byte of downloaded data, cache, index, staging temp data, and local metadata is
-mechanically forced onto `F:`. `src/openredundancy/config.py` validates paths via
-`ensure_f_drive()` and refuses any non-`F:` data root with `StorageLocationError`.
+mechanically kept inside one data root. `src/openredundancy/config.py` validates every derived
+path (`model_path`, `knowledge_path`, `index_path`, `ensure_directories`, download targets, and
+registered model directories) via `ensure_within_root()` and refuses any path that resolves
+outside the data root with `StorageLocationError`. No drive letter is hard-coded.
 
-Default root: `F:\openmodels\OpenRedundancy\data` (overrideable via `OPENREDUNDANCY_HOME` to
-another path on `F:`).
+Default root: `<repo>\data`, where `<repo>` is the project root containing
+`src/openredundancy` (`config.PROJECT_ROOT`). Override with `OPENREDUNDANCY_HOME` (any absolute
+path) or the `--data-dir` CLI option.
 
 ```text
-F:\openmodels\OpenRedundancy\
-  .venv\                         Isolated Python virtual environment (on F:)
-  data\                          Gitignored local store (all persistent data)
+<repo>\
+  .venv\                         Isolated Python virtual environment
+  data\                          Gitignored local store (default data root; all persistent data)
     registry.json                Atomic manifest of installed models and knowledge bases
     bin\
       llama.cpp\                 Managed offline llama.cpp binaries for GGUF models
@@ -46,10 +49,10 @@ Before importing or invoking Hugging Face / `transformers` in any offline comman
 (`models run`, `models chat`, `ask`):
 
 1. `apply_environment(config, offline=True)` redirects `HF_HOME`, `HF_HUB_CACHE`,
-   `HF_DATASETS_CACHE`, `TORCH_HOME`, `XDG_CACHE_HOME`, and `PIP_CACHE_DIR` onto `F:`.
+   `HF_DATASETS_CACHE`, `TORCH_HOME`, `XDG_CACHE_HOME`, and `PIP_CACHE_DIR` into the data root.
 2. It locks `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`, `HF_DATASETS_OFFLINE=1`, and
    `HF_HUB_DISABLE_TELEMETRY=1`.
-3. `transformers` loaders load directly from the registered local directory on `F:` with
+3. `transformers` loaders load directly from the registered local directory in the data root with
    `local_files_only=True`.
 
 Offline knowledge commands (`knowledge search`, `knowledge read`) open local SQLite FTS5 files
@@ -65,15 +68,19 @@ cli.py
   └── knowledge.py ─┴──▶ registry.py ──▶ config.py
 ```
 
-- **`config.py`**: `F:` drive validation, directory paths, environment variable locking, and
-  `doctor` environment diagnostics.
+- **`config.py`**: Data-root containment (`ensure_within_root`), directory paths, environment
+  variable locking, and `doctor` diagnostics (`storage_ok`, plus `leaked_env` for cache variables
+  that resolve outside the data root).
 - **`registry.py`**: Atomic JSON persistence (`registry.json`) via same-directory temp file +
-  `os.replace`, tracking `ModelRecord` and `KnowledgeRecord`.
+  `os.replace`, tracking `ModelRecord` and `KnowledgeRecord`. Schema 2 stores `local_path` and
+  `index_path` relative to the data root (the registry's folder), so the store survives moving
+  the folder or the disk getting a new drive letter. Schema 1 absolute paths are rebased onto
+  the current data root on load and rewritten as relative paths on the next save.
 - **`models.py`**: Multi-task Hugging Face support (`text-generation`, `image-text-to-text`,
   `image-to-text`, `text2text-generation`, `summarization`, `translation`, `question-answering`,
   `feature-extraction`, `automatic-speech-recognition`, `text-classification`,
   `zero-shot-classification`, `auto`), live Hugging Face Hub search (`search_hub_models`),
-  repo/URL/catalog-key resolution (`resolve_model_repo_id`), snapshot download onto `F:`, task
+  repo/URL/catalog-key resolution (`resolve_model_repo_id`), snapshot download into the data root, task
   auto-detection from `config.json`, offline inference & chat, RAG prompt augmentation from
   local knowledge hits, and a curated catalog of modern open-source models.
 - **`knowledge.py`**: Curated offline knowledge catalog (Simple/Full English Wikipedia XML

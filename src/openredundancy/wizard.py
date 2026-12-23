@@ -164,7 +164,7 @@ class OfflineWizard:
         models = self.registry.list_models()
         if not models:
             self.console.print(
-                "[yellow]No models installed on F: yet.[/yellow] "
+                "[yellow]No models installed in the data root yet.[/yellow] "
                 "Download one first with [bold]openredundancy models download qwen3-4b[/bold]."
             )
             return False
@@ -182,7 +182,7 @@ class OfflineWizard:
                 )
                 return False
         else:
-            table = Table(title="Select a Local Model to Load (F:)")
+            table = Table(title="Select a Local Model to Load")
             table.add_column("#", style="bold cyan", justify="right", no_wrap=True)
             table.add_column("ID", style="green")
             table.add_column("Backend")
@@ -269,7 +269,7 @@ class OfflineWizard:
             ("/kb [id|off]", "Attach, switch, or detach an offline knowledge base for RAG"),
             ("/search <query>", "Search offline Wikipedia/knowledge bases without leaving wizard"),
             ("/read <kb> <title>", "Read a full offline article from a knowledge base"),
-            ("/models", "List all locally installed models on F:"),
+            ("/models", "List all locally installed models in the data root"),
             ("/status", "Show loaded model, backend, KB, history turns, and settings"),
             ("/clear", "Clear conversation history (keeps the model loaded in memory)"),
             ("/system [prompt]", "Show or update the system prompt"),
@@ -315,7 +315,7 @@ class OfflineWizard:
             if not kbs:
                 self.console.print("No offline knowledge bases installed yet.")
                 return
-            table = Table(title="Installed Knowledge Bases (F:)")
+            table = Table(title="Installed Knowledge Bases")
             table.add_column("ID", style="bold cyan", no_wrap=True)
             table.add_column("Title")
             table.add_column("Docs", justify="right")
@@ -426,7 +426,7 @@ class OfflineWizard:
             if not models:
                 self.console.print("No models installed yet.")
             else:
-                table = Table(title="Installed Offline Models (F:)")
+                table = Table(title="Installed Offline Models")
                 table.add_column("ID", style="bold cyan")
                 table.add_column("Backend")
                 table.add_column("Size", justify="right")
@@ -615,7 +615,7 @@ class OfflineWizard:
         """Run the interactive wizard loop with guaranteed unload on exit or interrupt."""
         self.console.print(
             Panel(
-                "Offline emergency AI & knowledge workspace (strictly on F:).\n"
+                "Offline emergency AI & knowledge workspace (strictly in the local data root).\n"
                 "Models stay loaded in memory across turns and unload automatically on "
                 "[bold]/unload[/bold], [bold]/exit[/bold], or [bold]Ctrl+C[/bold].\n"
                 "Type [bold cyan]/help[/bold cyan] for commands.",

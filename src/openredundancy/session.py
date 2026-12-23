@@ -20,7 +20,7 @@ from typing import Any
 
 import requests
 
-from openredundancy.config import StorageConfig, apply_environment, ensure_f_drive
+from openredundancy.config import StorageConfig, apply_environment, ensure_within_root
 from openredundancy.gguf import (
     GgufError,
     GgufRuntimeNotFoundError,
@@ -355,18 +355,13 @@ class GgufServerSession(ModelSession):
             apply_environment(self.config, offline=True)
             self.config.ensure_directories()
 
-            model_dir = ensure_f_drive(
-                Path(self.record.local_path),
-                allow_non_f_drive=self.config.allow_non_f_drive,
-            )
+            model_dir = ensure_within_root(Path(self.record.local_path), self.config.data_dir)
             if not model_dir.is_dir():
                 raise GgufError(f"Local GGUF model directory does not exist: {model_dir}")
 
             entries = discover_gguf_models(model_dir)
             selected = select_gguf_file(model_dir, self.gguf_selector)
-            gguf_path = ensure_f_drive(
-                selected.entry_path, allow_non_f_drive=self.config.allow_non_f_drive
-            )
+            gguf_path = ensure_within_root(selected.entry_path, self.config.data_dir)
 
             prefer_cpu = self.gpu_layers == "0"
             binary = self.binary_override or find_llama_server_binary(
@@ -375,7 +370,7 @@ class GgufServerSession(ModelSession):
             if binary is None or not binary.is_file():
                 raise GgufRuntimeNotFoundError(
                     "No local llama-server executable found for persistent GGUF sessions. "
-                    "Install prebuilt binaries onto F: with:\n"
+                    "Install prebuilt binaries into the data root with:\n"
                     "  openredundancy runtime install-llama-cpp --backend all\n"
                     "(or --backend cuda / vulkan / cpu), or build llama-server in ..\\llama.cpp."
                 )
@@ -739,10 +734,7 @@ class TransformersSession(ModelSession):
                 return
 
             apply_environment(self.config, offline=True)
-            model_dir = ensure_f_drive(
-                Path(self.record.local_path),
-                allow_non_f_drive=self.config.allow_non_f_drive,
-            )
+            model_dir = ensure_within_root(Path(self.record.local_path), self.config.data_dir)
             if not model_dir.is_dir():
                 raise ModelOfflineError(
                     f"Local model directory for {self.record.id!r} does not exist: {model_dir}"
@@ -962,9 +954,7 @@ def create_model_session(
     if record is None:
         raise ModelNotFoundError(f"Model {identifier!r} is not installed in the local registry.")
 
-    model_dir = ensure_f_drive(
-        Path(record.local_path), allow_non_f_drive=config.allow_non_f_drive
-    )
+    model_dir = ensure_within_root(Path(record.local_path), config.data_dir)
     if not model_dir.is_dir():
         raise ModelOfflineError(
             f"Local model directory for {record.id!r} does not exist: {model_dir}"

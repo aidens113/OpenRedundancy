@@ -17,12 +17,12 @@ inference and full-text knowledge retrieval completely offline.
 
 ## Standing User Rules
 
-1. **All data MUST live on the `F:` drive.** Model weights, Hugging Face caches (`HF_HOME`,
-   `HF_HUB_CACHE`, `HF_DATASETS_CACHE`), PyTorch/pip caches, downloaded Wikipedia/knowledge
-   files, SQLite FTS5 indexes, temporary download staging, and local virtual environments MUST
-   be stored on `F:` (default root: `F:\openmodels\OpenRedundancy\data`, overrideable only to
-   another `F:` path via `OPENREDUNDANCY_HOME`). This is enforced mechanically in
-   `src/openredundancy/config.py`; never bypass it or let caches spill onto `C:`.
+1. **All data MUST live under the OpenRedundancy data root** (default `<repo>/data`, override
+   with `OPENREDUNDANCY_HOME`); never let caches spill outside it. Model weights, Hugging Face
+   caches (`HF_HOME`, `HF_HUB_CACHE`, `HF_DATASETS_CACHE`), PyTorch/pip caches, downloaded
+   Wikipedia/knowledge files, SQLite FTS5 indexes, and temporary download staging all live
+   there. Never hard-code a drive letter. This is enforced mechanically in
+   `src/openredundancy/config.py`; never bypass it.
 2. **Offline commands MUST make zero network calls.** Offline inference (`models run`,
    `models chat`, `ask`) and offline knowledge queries (`knowledge search`, `knowledge read`)
    MUST lock `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`, `HF_DATASETS_OFFLINE=1`, and pass
@@ -56,7 +56,7 @@ document.
 
 ## Code Structure
 
-- `src/openredundancy/config.py`: `F:` drive enforcement, storage directory layout, environment
+- `src/openredundancy/config.py`: data-root containment enforcement, storage directory layout, environment
   locking (`apply_environment`), and `doctor` diagnostics.
 - `src/openredundancy/registry.py`: atomic JSON manifest (`registry.json`) for installed models
   and knowledge bases.
@@ -84,7 +84,7 @@ what was exercised live vs. mocked.
 ## Live Validation
 
 - Never launch multi-GB model or Wikipedia downloads automatically during routine validation
-  without explicit user direction (and always verify free space on `F:` first).
+  without explicit user direction (and always verify free space in the data root first).
 - To smoke-test the CLI live without network downloads, run
   `.venv/Scripts/openredundancy.exe doctor` and `.venv/Scripts/openredundancy.exe status`.
 - Preserve any user-downloaded models and knowledge databases under `data/`; live tests must
@@ -95,5 +95,5 @@ what was exercised live vs. mocked.
 After a substantial change, update the authored documentation in the same unit of work unless
 the user says not to. Keep current-state design in `docs/architecture/overview.md`, user-facing
 usage in `README.md`, and task plans/ledgers in `docs/working/`. Changes to CLI commands,
-storage layout on `F:`, `registry.json` schema, or offline enforcement rules require updating
+storage layout in the data root, `registry.json` schema, or offline enforcement rules require updating
 `docs/architecture/overview.md` and `README.md` in the same unit.

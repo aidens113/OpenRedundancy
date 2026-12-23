@@ -181,7 +181,7 @@ def storage_and_registry(
     tmp_path: Path, env_isolation: None
 ) -> tuple[StorageConfig, Registry]:
     data_dir = tmp_path / "data"
-    config = StorageConfig(data_dir=data_dir, allow_non_f_drive=True)
+    config = StorageConfig(data_dir=data_dir)
     config.ensure_directories()
     registry = Registry(config.registry_path)
     return config, registry
@@ -655,7 +655,7 @@ def test_download_wikipedia_mocked_and_indexed(
         download_wikipedia(config, registry, edition="klingon")
 
 
-def test_download_url_source_mocked_and_f_drive_enforcement(
+def test_download_url_source_mocked_and_data_root_enforcement(
     storage_and_registry: tuple[StorageConfig, Registry],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -696,9 +696,10 @@ def test_download_url_source_mocked_and_f_drive_enforcement(
     assert md_rec.index_path is not None
     assert search_knowledge(config, registry, "MPPT controller")[0]["source_id"] == "solar-notes"
 
-    # Strict F: drive enforcement rejects non-F: StorageConfig.
+    # Data-root containment rejects any managed path that escapes the root.
+    assert Path(md_rec.local_path).resolve().is_relative_to(config.data_dir)
     with pytest.raises(StorageLocationError):
-        StorageConfig(data_dir=Path("C:/should-never-be-allowed"))
+        config.ensure_inside(config.knowledge_dir / ".." / ".." / "escaped")
 
 
 # --- Removal & Cleanup --------------------------------------------------------

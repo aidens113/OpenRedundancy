@@ -1,4 +1,4 @@
-"""Unit tests for openredundancy.config (F: drive enforcement, slugs, env locking, doctor)."""
+"""Unit tests for openredundancy.config (data-root containment, slugs, env locking, doctor)."""
 
 from __future__ import annotations
 
@@ -8,39 +8,55 @@ from pathlib import Path
 import pytest
 
 from openredundancy.config import (
+    _CACHE_ENV_KEYS,
     DEFAULT_DATA_DIR,
-    REQUIRED_DRIVE,
+    PROJECT_ROOT,
     StorageConfig,
     StorageLocationError,
     apply_environment,
-    ensure_f_drive,
+    ensure_within_root,
+    is_within_root,
     load_storage_config,
     run_doctor,
     sanitize_slug,
 )
 
 
-def test_ensure_f_drive_accepts_f_paths() -> None:
-    resolved = ensure_f_drive(Path("f:/openmodels/OpenRedundancy/data"))
-    assert resolved.drive.upper() == REQUIRED_DRIVE
-    assert resolved.parts[1:] == ("openmodels", "OpenRedundancy", "data")
+def test_default_data_dir_is_project_relative() -> None:
+    assert DEFAULT_DATA_DIR == PROJECT_ROOT / "data"
+    assert (PROJECT_ROOT / "src" / "openredundancy" / "config.py").is_file()
 
 
-@pytest.mark.parametrize("bad_path", ["C:/temp/openredundancy", "D:/models/cache", "c:/Users/test"])
-def test_ensure_f_drive_rejects_non_f_drives(bad_path: str) -> None:
-    with pytest.raises(StorageLocationError, match="F:"):
-        ensure_f_drive(Path(bad_path))
+def test_ensure_within_root_accepts_root_and_children(tmp_path: Path) -> None:
+    root = tmp_path / "data"
+    assert ensure_within_root(root, root) == root.resolve()
+    child = ensure_within_root(root / "models" / "x", root)
+    assert child == (root / "models" / "x").resolve()
+    assert is_within_root(child, root)
 
 
-def test_storage_config_rejects_c_and_d_drives() -> None:
+@pytest.mark.parametrize("escape", ["..", "../sibling", "models/../../outside"])
+def test_ensure_within_root_rejects_escapes(tmp_path: Path, escape: str) -> None:
+    root = tmp_path / "data"
+    with pytest.raises(StorageLocationError, match="data root"):
+        ensure_within_root(root / escape, root)
+    assert not is_within_root(root / escape, root)
+
+
+def test_ensure_within_root_rejects_sibling_prefix(tmp_path: Path) -> None:
+    # "data-other" shares a string prefix with "data" but is not inside it.
+    root = tmp_path / "data"
     with pytest.raises(StorageLocationError):
-        StorageConfig(data_dir=Path("C:/openredundancy_data"))
+        ensure_within_root(tmp_path / "data-other" / "file", root)
+
+
+def test_storage_config_rejects_empty_root() -> None:
     with pytest.raises(StorageLocationError):
-        StorageConfig(data_dir=Path("D:/openredundancy_data"))
+        StorageConfig(data_dir="   ")  # type: ignore[arg-type]
 
 
-def test_storage_config_allow_non_f_drive_for_tests(tmp_path: Path) -> None:
-    cfg = StorageConfig(data_dir=tmp_path / "data", allow_non_f_drive=True)
+def test_storage_config_layout_inside_root(tmp_path: Path) -> None:
+    cfg = StorageConfig(data_dir=tmp_path / "data")
     cfg.ensure_directories()
 
     assert cfg.models_dir.is_dir()
@@ -63,18 +79,20 @@ def test_storage_config_allow_non_f_drive_for_tests(tmp_path: Path) -> None:
     assert cfg.index_path("simplewiki") == (cfg.indexes_dir / "simplewiki.sqlite").resolve()
 
 
-def test_load_storage_config_uses_env_and_enforces_f(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_load_storage_config_uses_default_env_and_explicit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.delenv("OPENREDUNDANCY_HOME", raising=False)
     default_cfg = load_storage_config()
     assert default_cfg.data_dir == DEFAULT_DATA_DIR.resolve()
 
-    monkeypatch.setenv("OPENREDUNDANCY_HOME", "F:/custom/openredundancy")
+    env_root = tmp_path / "custom" / "openredundancy"
+    monkeypatch.setenv("OPENREDUNDANCY_HOME", str(env_root))
     env_cfg = load_storage_config()
-    assert env_cfg.data_dir == Path("F:/custom/openredundancy").resolve()
+    assert env_cfg.data_dir == env_root.resolve()
 
-    monkeypatch.setenv("OPENREDUNDANCY_HOME", "C:/forbidden/location")
-    with pytest.raises(StorageLocationError):
-        load_storage_config()
+    explicit = tmp_path / "explicit"
+    assert load_storage_config(explicit).data_dir == explicit.resolve()
 
 
 @pytest.mark.parametrize(
@@ -115,7 +133,7 @@ def test_apply_environment_online_and_offline_locking(
     for key in keys:
         monkeypatch.delenv(key, raising=False)
 
-    cfg = StorageConfig(data_dir=tmp_path / "storage", allow_non_f_drive=True)
+    cfg = StorageConfig(data_dir=tmp_path / "storage")
 
     offline_env = apply_environment(cfg, offline=True)
     assert offline_env["HF_HUB_OFFLINE"] == "1"
@@ -142,15 +160,17 @@ def test_apply_environment_online_and_offline_locking(
 def test_run_doctor_structure_and_leaked_env_detection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    cfg = StorageConfig(data_dir=tmp_path / "doctor_data", allow_non_f_drive=True)
+    cfg = StorageConfig(data_dir=tmp_path / "doctor_data")
     cfg.ensure_directories()
+    for key in _CACHE_ENV_KEYS:
+        monkeypatch.delenv(key, raising=False)
 
     report = run_doctor(cfg)
     expected_keys = {
         "python",
         "executable",
         "data_dir",
-        "drive_ok",
+        "storage_ok",
         "data_dir_exists",
         "disk",
         "packages",
@@ -159,16 +179,17 @@ def test_run_doctor_structure_and_leaked_env_detection(
         "ok",
     }
     assert expected_keys.issubset(report.keys())
-    assert report["drive_ok"] is True
+    assert report["storage_ok"] is True
+    assert report["leaked_env"] == {}
     assert report["data_dir_exists"] is True
     assert isinstance(report["disk"]["free_gb"], float)
     assert "huggingface_hub" in report["packages"]
     assert "transformers" in report["packages"]
 
-    # Strict F: config detects cache env vars leaking onto C:
-    strict_cfg = StorageConfig(data_dir=Path("F:/openmodels/OpenRedundancy/data"))
-    monkeypatch.setenv("HF_HOME", "C:/Users/someone/.cache/huggingface")
-    strict_report = run_doctor(strict_cfg)
-    assert strict_report["drive_ok"] is True
-    assert "HF_HOME" in strict_report["leaked_env"]
-    assert strict_report["ok"] is False
+    # A cache env var resolving outside the data root is reported as leaked.
+    outside = tmp_path / "elsewhere" / ".cache" / "huggingface"
+    monkeypatch.setenv("HF_HOME", str(outside))
+    leaked_report = run_doctor(cfg)
+    assert leaked_report["storage_ok"] is True
+    assert leaked_report["leaked_env"] == {"HF_HOME": str(outside)}
+    assert leaked_report["ok"] is False

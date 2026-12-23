@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "openredundancy"
 version = "0.1.0"
-description = "Offline emergency-preparedness AI models (Hugging Face transformers) and local knowledge (Wikipedia/FTS5) CLI strictly housed on the F: drive."
+description = "Offline emergency-preparedness AI models (Hugging Face transformers) and local knowledge (Wikipedia/FTS5) CLI with all data kept in one local data root."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [

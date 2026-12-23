@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from openredundancy.config import StorageConfig, StorageLocationError
+from openredundancy.config import StorageConfig, StorageLocationError, is_within_root
 from openredundancy.models import (
     MODEL_CATALOG,
     SUPPORTED_TASKS,
@@ -178,12 +178,12 @@ def test_detect_task_from_config_missing_or_corrupt(tmp_path: Path) -> None:
     assert detect_task_from_config(broken) == ("text-generation", [])
 
 
-def test_download_model_verifies_f_drive_and_no_symlinks(
+def test_download_model_stays_inside_data_root_and_no_symlinks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Enforce F: drive without writing anything to the real F: filesystem.
-    virtual_f_root = Path("F:/openmodels/OpenRedundancy/__virtual_test_data__")
-    cfg = StorageConfig(data_dir=virtual_f_root)
+    # Every download target must resolve inside the configured (temporary) data root.
+    data_root = tmp_path / "data"
+    cfg = StorageConfig(data_dir=data_root)
     reg = Registry(tmp_path / "registry.json")
 
     ensured = {"called": False}
@@ -193,14 +193,6 @@ def test_download_model_verifies_f_drive_and_no_symlinks(
         lambda self: ensured.__setitem__("called", True),
     )
 
-    real_mkdir = Path.mkdir
-
-    def guarded_mkdir(self: Path, *args: Any, **kwargs: Any) -> None:
-        if str(self).upper().startswith(str(virtual_f_root).upper()):
-            return
-        real_mkdir(self, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "mkdir", guarded_mkdir)
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
 
     captured: dict[str, Any] = {}
@@ -227,7 +219,7 @@ def test_download_model_verifies_f_drive_and_no_symlinks(
     )
 
     assert ensured["called"] is True
-    assert Path(captured["kwargs"]["local_dir"]).drive.upper() == "F:"
+    assert is_within_root(captured["kwargs"]["local_dir"], data_root)
     assert "local_dir_use_symlinks" not in captured["kwargs"]
     assert captured["kwargs"]["revision"] == "v1.0"
     assert captured["kwargs"]["token"] == "hf_test_token"
@@ -236,7 +228,7 @@ def test_download_model_verifies_f_drive_and_no_symlinks(
     assert captured["hf_hub_offline"] is None
 
     assert record.id == "qwen--qwen2.5-3b-instruct"
-    assert Path(record.local_path).drive.upper() == "F:"
+    assert is_within_root(record.local_path, cfg.models_dir)
     assert record.task == "text-generation"
     assert record.notes == "emergency llm"
     assert reg.get_model("Qwen/Qwen2.5-3B-Instruct") is not None
@@ -245,7 +237,7 @@ def test_download_model_verifies_f_drive_and_no_symlinks(
 def test_download_model_auto_detects_task_and_measures_size(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    cfg = StorageConfig(data_dir=tmp_path / "data", allow_non_f_drive=True)
+    cfg = StorageConfig(data_dir=tmp_path / "data")
     reg = Registry(cfg.registry_path)
 
     def fake_snapshot_download(**kwargs: Any) -> str:
@@ -299,7 +291,7 @@ def _install_fake_model(
     repo_id: str,
     task: str,
 ) -> tuple[StorageConfig, Registry, Path]:
-    cfg = StorageConfig(data_dir=tmp_path / "data", allow_non_f_drive=True)
+    cfg = StorageConfig(data_dir=tmp_path / "data")
     cfg.ensure_directories()
     reg = Registry(cfg.registry_path)
     model_dir = cfg.model_path(model_id)
@@ -527,7 +519,7 @@ def test_run_model_offline_qa_embeddings_zeroshot_asr_and_image(
 def test_run_model_offline_errors_on_missing_registry_or_files(
     tmp_path: Path,
 ) -> None:
-    cfg = StorageConfig(data_dir=tmp_path / "data", allow_non_f_drive=True)
+    cfg = StorageConfig(data_dir=tmp_path / "data")
     reg = Registry(cfg.registry_path)
 
     with pytest.raises(ModelNotFoundError):
@@ -588,7 +580,7 @@ def test_remove_model_with_and_without_file_deletion(tmp_path: Path) -> None:
 def test_download_model_validation_and_custom_name(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    cfg = StorageConfig(data_dir=tmp_path / "data", allow_non_f_drive=True)
+    cfg = StorageConfig(data_dir=tmp_path / "data")
     reg = Registry(cfg.registry_path)
 
     with pytest.raises(ValueError, match="repo_id"):
@@ -698,7 +690,7 @@ def test_search_hub_models_queries_hf_api(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    cfg = StorageConfig(data_dir=tmp_path / "data", allow_non_f_drive=True)
+    cfg = StorageConfig(data_dir=tmp_path / "data")
     captured: dict[str, Any] = {}
 
     class _FakeModelInfo:
@@ -738,7 +730,7 @@ def test_run_model_offline_image_text_to_text_vlm(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    cfg = StorageConfig(data_dir=tmp_path / "data", allow_non_f_drive=True)
+    cfg = StorageConfig(data_dir=tmp_path / "data")
     cfg.ensure_directories()
     reg = Registry(cfg.registry_path)
 
@@ -792,7 +784,7 @@ def test_list_hub_files_filters_and_sorts(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    cfg = StorageConfig(data_dir=tmp_path / "data", allow_non_f_drive=True)
+    cfg = StorageConfig(data_dir=tmp_path / "data")
 
     class _FakeEntry:
         def __init__(self, path: str, size: int | None) -> None:

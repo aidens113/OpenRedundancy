@@ -8,7 +8,7 @@ import pytest
 from typer.testing import CliRunner
 
 from openredundancy import cli
-from openredundancy.config import StorageConfig, load_storage_config
+from openredundancy.config import StorageConfig, StorageLocationError, load_storage_config
 from openredundancy.registry import ModelRecord, Registry
 
 runner = CliRunner()
@@ -16,14 +16,14 @@ runner = CliRunner()
 
 @pytest.fixture
 def isolated_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> StorageConfig:
-    """Patch CLI storage loader to an isolated temp dir while preserving F: rejection tests."""
+    """Patch CLI storage loader to an isolated temp data root (explicit overrides pass through)."""
     data_dir = tmp_path / "data"
-    cfg = StorageConfig(data_dir=data_dir, allow_non_f_drive=True)
+    cfg = StorageConfig(data_dir=data_dir)
     cfg.ensure_directories()
 
     def _loader(requested: Path | str | None = None) -> StorageConfig:
         if requested is not None:
-            return load_storage_config(requested, allow_non_f_drive=False)
+            return load_storage_config(requested)
         return cfg
 
     monkeypatch.setattr(cli, "load_storage_config", _loader)
@@ -41,10 +41,24 @@ def test_version_and_status(isolated_cli: StorageConfig) -> None:
     assert "Installed models" in res_status.stdout
 
 
-def test_non_f_drive_override_is_rejected_by_cli(isolated_cli: StorageConfig) -> None:
-    res = runner.invoke(cli.app, ["--data-dir", "C:\\forbidden\\data", "status"])
+def test_data_dir_override_is_used_by_cli(isolated_cli: StorageConfig, tmp_path: Path) -> None:
+    alt_root = tmp_path / "alt_root"
+    res = runner.invoke(cli.app, ["--data-dir", str(alt_root), "status"])
+    assert res.exit_code == 0
+    assert "Storage root valid" in res.stdout
+    assert "yes" in res.stdout
+
+
+def test_storage_error_is_reported_by_cli(
+    isolated_cli: StorageConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _reject(requested: Path | str | None = None) -> StorageConfig:
+        raise StorageLocationError("path escapes the data root")
+
+    monkeypatch.setattr(cli, "load_storage_config", _reject)
+    res = runner.invoke(cli.app, ["status"])
     assert res.exit_code == 1
-    assert "F:" in res.output
+    assert "data root" in res.output
 
 
 def test_doctor_command(isolated_cli: StorageConfig, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -53,9 +67,9 @@ def test_doctor_command(isolated_cli: StorageConfig, monkeypatch: pytest.MonkeyP
         "run_doctor",
         lambda cfg: {
             "python": "3.10.5",
-            "executable": "F:/openmodels/OpenRedundancy/.venv/Scripts/python.exe",
+            "executable": ".venv/Scripts/python.exe",
             "data_dir": str(cfg.data_dir),
-            "drive_ok": True,
+            "storage_ok": True,
             "data_dir_exists": True,
             "disk": {"total_gb": 1800.0, "used_gb": 300.0, "free_gb": 1500.0},
             "packages": {
